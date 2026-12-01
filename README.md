@@ -52,32 +52,6 @@ v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来�
 
 使用方法见 [2.0.7 操作说明](docs/Operator-2.0.7.md)，真实能力案例见 [2.0.7 实测案例](docs/Cases-2.0.7.md)，覆盖范围与限制见 [验证说明](docs/Verification-2.0.7.md)。
 
-## v2.0.6 更新（2026-10-20）
-
-本版围绕 Agent 执行效率、DeepSeek 适配、文档交付和远程连接完善日常安全与运维流程。原有聊天接入、定时巡检、多 Agent 协作和审计证据能力继续提供。
-
-- **执行与上下文：** 按任务发现工具和加载指导，复用同一步的工具定义；独立只读 I/O 有界并发，存在依赖或修改的操作保持顺序。精简重复提示和无关历史，工作历史默认预算 48K、子 Agent 默认 16K，均可配置。
-- **DeepSeek 搜索与思考：** 新增内置 `web_search`，`/search on|off` 控制联网；`/thinking on|off|low|high|max` 与 `/thinking budget 96k` 调整思考模式和输出预算。Chat、Responses、Anthropic 三种协议统一接入原生工具调用。详见 [DeepSeek 深度适配](docs/DeepSeek-适配.md) 与 [联网搜索](docs/DeepSeek-Search.md)。
-- **用量与余额：** `/cost` 查看服务商返回的实际 token 和缓存明细，`/context` 在本地估算请求组成；TUI 右上角展示支持厂商的账户余额，`/balance` 查看详情。余额查询不调用模型。
-- **Office / PDF：** 解析 Word、Excel、PPT、PDF 附件，新增真实 DOCX/XLSX/PPTX/PDF 文件生成与结构回读，支持报告、资产表、多工作表公式和演示备注。复杂模板、扫描件 OCR 和图片理解需专用工具。详见 [文档能力](docs/文档能力-2.0.6.md)。
-- **远程连接与配置：** 新增 SFTP-only，完善旧 SSH2 兼容、FTP 传输取消、Telnet 分片协商与代理转发；自然语言配置支持检索、预览、事务更新和失败恢复，局部更新保留未修改的认证字段。详见 [远程连接](docs/Remote-Connections.md) 与 [操作手册](docs/操作手册.md)。
-- **桌面与终端：** 增加按文字和角色查询前台窗口控件，强化观察 ID 与操作目标绑定；保留蓝色主题，修复长行显示、窄屏布局和代码复制中的装饰字符。
-- **HawkEye：** 对齐扩展 1.0.7 / MCP Server 1.0.14 的 53 个工具，补充书签、脚本管理与研究并发，保留分页和图片证据。详见 [鹰眼适配](docs/HawkEye-MCP-深度适配.md)。
-
-测试范围、复验方法与平台限制见 [2.0.6 验证说明](docs/Verification-2.0.6.md)。实际模型用量和耗时随任务、服务商与缓存变化。
-
-## v2.0.5（2026-09-24）
-
-2.0.5 已发布。本节概览相对于 2.0.4 的主要变化；下载构建产物和校验值请前往 [GitHub Releases](https://github.com/asaotomo/DeepSentry/releases)。
-
-- **Agent 与多目标：** 新增服务器/终端基线加固等专职子 Agent、独立子任务恢复点和有来源的线索协作；Fleet 与 AWD-Plus 可按目标和服务并行采证、分批处置。
-- **桌面与界面：** 新增 Computer Use，改善 Windows 控制台和常驻 PowerShell helper，并修复旧截图误用、输入框鼠标报文和聊天流式显示问题。
-- **聊天与定时：** 收紧高危操作确认，改善微信、QQ、钉钉等渠道的回复可靠性；周期提醒和定时 Agent/巡检结果可回到原会话，并由 `/schedule` 管理。
-- **报告与长任务：** Markdown 报告关联风险、授权与证据编号，同步保存 SHA256 串联的脱敏证据档案；检查点、`task_wait` 和 `task_context` 支持长任务继续执行。
-- **扩展与连接：** Skill 目录和调用策略修复、内置 Skill 随包分发；更新 HawkEye MCP 适配，并增加本机 SOCKS5/HTTP 代理服务。
-
-Windows/Linux 真实桌面与完整视觉操作链仍需真机验收；Linux 桌面目前依赖 X11。详细变化和适用范围见 [更新日志](CHANGELOG.md) 与 [电脑操作说明](docs/Computer-Use.md)。
-
 ## 目录
 
 - [一眼看懂](#一眼看懂)
