@@ -1,6 +1,6 @@
 # DeepSentry × FofaMap MCP 适配
 
-DeepSentry v2.0.3 按 FofaMap v2.0.1 的公开 MCP 契约适配 15 个 Tools 和 4 个 Resources。DeepSentry 不内置、复制或代理 FOFA 密钥；FofaMap 仍负责账户认证、额度与查询结果，DeepSentry 负责工具发现、任务路由、超时和审批边界。
+DeepSentry 2.0.7 按 FofaMap v2.0.1 的公开 MCP 契约适配 15 个 Tools 和 4 个 Resources。DeepSentry 不内置、复制或代理 FOFA 密钥；FofaMap 仍负责账户认证、额度与查询结果，DeepSentry 负责工具发现、任务路由、超时和审批边界。
 
 ## 安装与配置
 

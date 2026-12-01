@@ -1,18 +1,18 @@
 # 远程连接与代理兼容性
 
-DeepSentry 2.0.6 支持 SSH、SFTP、FTP/FTPS、Telnet 和原生 TCP/SOCKS5/HTTP 转发。本文说明协议兼容及使用边界。
+DeepSentry 2.0.7 支持 SSH、SFTP、FTP/FTPS、Telnet 和原生 TCP/SOCKS5/HTTP 转发。本文说明协议兼容及使用边界。
 
 ## SSH 的具体修正
 
 原有兼容列表已经包含 ssh-rsa、DSA、DH-SHA1、AES-128-CBC、3DES，但底层 Go SSH 实现不包含 AES-192/256-CBC 和 HMAC-MD5。向配置填写算法名字不能让库自动实现它，因此仅提供这些算法的旧 SSH2 服务仍会失败。SHA1 GEX 的固定最小组 2048 位也会排除旧 1024 位组。
 
-对固定版本 golang.org/x/crypto v0.57.0 做四个文件的明确补丁：CBC 使用标准 AES 与已有 SSH CBC 数据包实现，增加 AES-192/256-CBC；MAC 使用标准 HMAC-MD5 实现，增加 MD5/MD5-96；只在 SHA1 GEX 中允许 1024 位最小组，并使请求、验证和交换摘要使用同一个实际最小值。SHA256 GEX 仍保留 2048 位最小组。
+对固定版本 golang.org/x/crypto v0.58.0 做四个文件的明确补丁：CBC 使用标准 AES 与已有 SSH CBC 数据包实现，增加 AES-192/256-CBC；MAC 使用标准 HMAC-MD5 实现，增加 MD5/MD5-96；只在 SHA1 GEX 中允许 1024 位最小组，并使请求、验证和交换摘要使用同一个实际最小值。SHA256 GEX 仍保留 2048 位最小组。
 
 现代算法优先，弱算法只在 ssh_legacy_compat 开启时进入应用协商列表。false 模式现在显式使用 SupportedAlgorithms，避免 Go 默认列表仍包含部分旧 DH/SHA1-96。现代模式 RSA 用户签名也限制为 SHA2，DSA 私钥需要兼容模式。不修改全局系统 ssh_config、不关闭 known_hosts 身份核验，不修改 FIPS 限制。
 
 另外：密码认证优先于 keyboard-interactive，减少旧服务器 MaxAuthTries=1 提前拒绝正确密码；私钥支持 ~/ 展开及加密口令；错误区分协商类别/对端算法/当前兼容模式/认证/SSH1，probe_ssh 返回实际服务版本、KEX、主机密钥、cipher、MAC。
 
-旧算法与主机身份认证是不同环节，官方说明见 [OpenSSH legacy options](https://www.openssh.org/legacy.html)；类型化协商错误和算法接口见 [Go SSH API](https://pkg.go.dev/golang.org/x/crypto/ssh)。本项目使用固定 v0.57.0 加明确本地补丁，不能用网页最新版本替代本次源码。补丁来源与 SHA256、BSD 许可保留于 third_party/xcrypto/DEEPSENTRY-PATCH.json 和 LICENSE，发布包附带许可与说明；升级此依赖必须重新应用补丁并复验。
+旧算法与主机身份认证是不同环节，官方说明见 [OpenSSH legacy options](https://www.openssh.org/legacy.html)；类型化协商错误和算法接口见 [Go SSH API](https://pkg.go.dev/golang.org/x/crypto/ssh)。本项目使用固定 v0.58.0 加明确本地补丁，不能用网页最新版本替代本次源码。补丁来源与 SHA256、BSD 许可保留于 third_party/xcrypto/DEEPSENTRY-PATCH.json 和 LICENSE，发布包附带许可与说明；升级此依赖必须重新应用补丁并复验。
 
 ## 实际协议验证
 

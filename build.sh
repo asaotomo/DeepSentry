@@ -142,7 +142,7 @@ cp config.example.yaml "$OUTPUT_DIR/config.example.yaml"
 cp hawkeye-mcp-server.mjs "$OUTPUT_DIR/hawkeye-mcp-server.mjs"
 mkdir -p "$OUTPUT_DIR/docs"
 # Public guides are explicit: local research notes and evidence are never copied.
-for guide in "Computer-Use.md" "操作手册.md" "HawkEye-MCP-深度适配.md" "FofaMap-MCP-适配.md" "聊天机器人接入.md" "终端接入与每日巡检.md" "DeepSeek-适配.md" "DeepSeek-Search.md" "文档能力-2.0.6.md" "Remote-Connections.md" "Operator-2.0.7.md" "Verification-2.0.7.md" "Cases-2.0.7.md"; do
+for guide in "Computer-Use.md" "操作手册.md" "HawkEye-MCP-深度适配.md" "FofaMap-MCP-适配.md" "聊天机器人接入.md" "终端接入与每日巡检.md" "DeepSeek-适配.md" "DeepSeek-Search.md" "文档能力.md" "Remote-Connections.md" "Operator-2.0.7.md" "Verification-2.0.7.md" "Cases-2.0.7.md"; do
   cp "docs/$guide" "$OUTPUT_DIR/docs/$guide"
   release_artifacts+=("docs/$guide")
 done

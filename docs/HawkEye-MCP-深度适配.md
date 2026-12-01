@@ -2,7 +2,7 @@
 
 DeepSentry 不复制 HawkEye 的浏览器能力，而是把 HawkEye MCP 当作“真实浏览器 + 抓包拦截 + 安全取证”执行层：DeepSentry 负责任务规划、多步证据链、风险审批、视觉回灌和报告，HawkEye 负责在用户已登录的 Chrome / Firefox 中执行。适配全部在 DeepSentry 侧完成，不要求修改 HawkEye 代码。
 
-## 2.0.6 更新要点
+## 随附 MCP Server 契约
 
 目标是鹰眼扩展 **1.0.7**；随附 MCP Server 的独立版本为 **1.0.14**，两者版本号不同。服务文件以用户提供的鹰眼版本为源，额外保留 DeepSentry 父进程退出时的桥接清理逻辑。
 

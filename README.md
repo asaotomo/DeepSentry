@@ -2215,6 +2215,7 @@ internal/memory/        内置 AGENTS.md、用户记忆、KV 记忆
 internal/scheduler/     本地定时任务
 internal/security/      命令风险评估
 docs/操作手册.md          详细中文操作手册
+docs/文档能力.md          Office / PDF 阅读与生成
 docs/聊天机器人接入.md    通讯工具绑定与指令
 docs/终端接入与每日巡检.md  无桌面绑定与巡检流程
 hawkeye-mcp-server.mjs   随附的 Hx0 鹰眼 MCP Server 1.0.14（扩展1.0.7）
