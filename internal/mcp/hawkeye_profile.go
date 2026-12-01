@@ -13,7 +13,7 @@ import (
 )
 
 // HawkEyeToolProfile is DeepSentry's local contract for the public HawkEye
-// extension 1.0.7 / MCP Server 1.0.14 tool surface. Server annotations remain useful evidence, but this
+// extension 1.0.7 / MCP Server 1.0.15 tool surface. Server annotations remain useful evidence, but this
 // allow-list is what permits action-aware routing and approvals; an arbitrary
 // third-party MCP server cannot become trusted merely by setting readOnlyHint.
 type HawkEyeToolProfile struct {
@@ -38,7 +38,8 @@ var hawkEyeToolProfiles = map[string]HawkEyeToolProfile{
 	"browser_wait": {"browser", 580}, "browser_get_console_logs": {"evidence", 650},
 	"browser_screenshot": {"evidence", 820}, "browser_captcha_assist": {"interaction", 640},
 	"browser_resize": {"interaction", 520}, "browser_tabs": {"browser", 1000},
-	"browser_reload": {"browser", 610}, "browser_wait_for": {"browser", 780},
+	"browser_action_demo": {"browser", 540},
+	"browser_reload":      {"browser", 610}, "browser_wait_for": {"browser", 780},
 	"browser_fill_form": {"interaction", 750}, "browser_exam_questions": {"browser", 500},
 	"browser_answer_questions": {"interaction", 500}, "browser_handle_dialog": {"interaction", 620},
 	"browser_file_upload": {"interaction", 560}, "browser_download_file": {"evidence", 570},
@@ -67,7 +68,7 @@ func hawkEyeOriginalName(tool *ExternalTool) string {
 }
 
 // HawkEyeKnownToolNames returns a stable copy for contract tests and operator
-// diagnostics. It intentionally lists every public 1.0.14 tool, not just the
+// diagnostics. It intentionally lists every public 1.0.15 tool, not just the
 // small subset most often used in prompts.
 func HawkEyeKnownToolNames() []string {
 	names := make([]string, 0, len(hawkEyeToolProfiles))
@@ -554,10 +555,14 @@ func HawkEyeToolRisk(tool *ExternalTool, args map[string]string) (risk, reason s
 			return MCPRiskHigh, "HawkEye intercept action 未知", true
 		}
 	case "browser_captcha_assist":
-		if hawkEyeArg(args, "action") == "analyze" || hawkEyeArg(args, "action") == "" {
-			return MCPRiskLow, "HawkEye captcha analyze 仅分析当前验证码", true
+		switch hawkEyeArg(args, "action") {
+		case "", "analyze", "metrics", "dryrun":
+			return MCPRiskLow, "HawkEye captcha analyze/metrics/dryRun 只检查当前验证码，不拖动、不提交", true
+		case "solve":
+			return MCPRiskMedium, "HawkEye captcha solve 会与页面交互/提交", true
+		default:
+			return MCPRiskHigh, "HawkEye captcha action 未知", true
 		}
-		return MCPRiskMedium, "HawkEye captcha solve 会与页面交互/提交", true
 	case "browser_fill_form":
 		if hawkEyeTruthy(hawkEyeArg(args, "submit")) {
 			return MCPRiskMedium, "HawkEye fill_form 会填写并提交表单", true
@@ -586,7 +591,9 @@ func HawkEyeToolRisk(tool *ExternalTool, args map[string]string) (risk, reason s
 		if hawkEyeArg(args, "action") == "close" {
 			return MCPRiskMedium, "HawkEye tabs close 会关闭用户浏览器标签页", true
 		}
-		return MCPRiskLow, "HawkEye tabs list/new/select 是普通浏览器导航，不单独弹确认", true
+		return MCPRiskLow, "HawkEye tabs list/new/select/background 是普通导航或本会话后台副本，不单独弹确认", true
+	case "browser_action_demo":
+		return MCPRiskLow, "HawkEye action demo 只开关本会话演示叠层，默认关闭，不改页面内容", true
 	case "hawkeye_request_replay":
 		return MCPRiskHigh, "HawkEye request_replay 会向授权目标发送主动请求", true
 	case "hawkeye_fuzz_run":

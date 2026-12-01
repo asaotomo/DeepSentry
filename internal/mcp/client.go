@@ -418,14 +418,14 @@ func (r *Registry) FormatNativePrompt() string {
 	var b strings.Builder
 	b.WriteString("\n【MCP 按需发现】工具遵守服务器 schema；未暴露工具用 tool_catalog(category=mcp,query) 查找。\n")
 	if hawkEye {
-		b.WriteString(`【HawkEye 扩展 1.0.7 / MCP Server 1.0.14】
+		b.WriteString(`【HawkEye 扩展 1.0.7 / MCP Server 1.0.15】
 已连接就直接完成任务，禁止再用 execute/ls/lsof/config_manage 自检或内置 browser_browse/browser_interact。
 先 browser_snapshot，定点 browser_find，变化后 diff=true；boxes 仅需坐标时开。分页只传 context.next_page_token 的 page_token，2分钟有效，不带其他参数、不重放操作、不读取快照 artifact。
 点击优先 ref/stableId，exact=true 时 text 是名称约束。inputDispatched 不代表成功，outcomeVerified 不为 true 时先核验，禁止盲目重试。
 B站播放先 bilibili-play Skill；倍速 evaluate 设 playbackRate，全屏 press_key f+trusted，读取 fullscreenElement/currentTime 验证；黑屏可 canvas.drawImage。第三方验证码交用户手动处理。
 抓包 state/start → history → inspect/request_get；主动请求先 scope 核验授权。拦截 queue → release/drop → disable 收尾，同一标签/抓包/拦截状态不能并行修改。
 搜索用精确短语/site:/filetype:，maxFetches≤7、maxPages≤15、concurrency=auto或1..7，按证据需求少读来源；挑战页/降级/缓存与 evidenceScore 不代表已核实。
-书签 list/search/get 后按精确 id 修改，删除/去重须明确授权并核验回执。脚本 get → upsert(scriptId,expectedUpdatedAt) → get核验；保存不等于执行。
+书签 list/search/get 后按精确 id 修改，删除/去重须明确授权并核验回执。脚本 get → upsert(scriptId,expectedUpdatedAt) → get核验；保存不等于执行。动作演示默认关闭，用户明确要求时才 browser_action_demo enabled=true，结束即关闭。不打扰前台时用 browser_tabs action=background。
 Codec 先 catalog(query/category,summary=true)，run≤16步。二维码/条码按 region/maxResults，page_scan 按 nextOffset；文本/二进制检查 truncated，workbench save_file 保留原字节，export 是UTF-8。ai=true 会向配置模型发送内容，必须遵守授权。
 `)
 	}
@@ -451,7 +451,7 @@ func isHawkEyeExternalTool(tool *ExternalTool) bool {
 }
 
 func hawkEyeWorkflowPrompt() string {
-	return `【HawkEye 扩展 1.0.7 / MCP Server 1.0.14 深度适配工作流】
+	return `【HawkEye 扩展 1.0.7 / MCP Server 1.0.15 深度适配工作流】
 HawkEye 已出现在本会话工具列表中，就等于已经连通。禁止再用 execute/ls/md5/lsof/config_manage 做安装、端口或文件自检；直接完成用户任务。扩展弹窗需打开 “HawkEye Browser Automation MCP”，VIP/Pro 才能桥接。
 覆盖：本会话禁止用内置 browser_browse/browser_interact 打开、播放或全屏网页。真实浏览器一律走 HawkEye。
 - B站/哔哩哔哩/播放/倍速/全屏：第一步必须 load_skill("bilibili-play")，然后严格按该 skill 执行。合集第 N 集用 https://www.bilibili.com/video/BV...?p=N，不要靠连点播放器碰运气。
@@ -469,6 +469,7 @@ HawkEye 已出现在本会话工具列表中，就等于已经连通。禁止再
 - 拦截必须收尾：enable → queue → release/drop → disable。
 - 验证码：captcha_assist 先 analyze 看放大图，只认大号深色字；禁止 evaluate/下载/点击验证码图。solve 带 authorized=true。第三方反机器人挑战请用户手动完成。
 - 不要并行修改同一标签、抓包或拦截状态。evaluate 用于校验播放状态、设 playbackRate、canvas 抓帧；不能代替 trusted 全屏手势，也不能用来解验证码。
+- 动作演示 browser_action_demo 默认关闭。只有用户明确要求看操作过程时才 enabled=true，结束立即 enabled=false。需要不打扰当前浏览时用 browser_tabs action=background，不要为此激活前台标签。
 - 书签无需可注入页面：browser_bookmarks list/search/get/backup → 精确 id 修改 → 核验回执；remove/去重须用户明确要求，expectedUrl/expectedTitle 防误改。
 - 持久脚本：hawkeye_script_manage get → hawkeye_script_upsert(scriptId,code,expectedUpdatedAt) → get 验证；保存不代表执行，按授权 script_run。enable/disable/global_enable/global_disable/remove 是持久修改。
 - Codec：先 catalog(query/category,summary=true)，不要猜操作总数。run≤16步；smartdecode 有 maxDepth/maxAttempts/minScore，ai=true 会向配置模型发送内容。二维码/条码支持 region/maxResults，page_scan 按 nextOffset 继续。检查 text/binary truncated，workbench save_file 保存原字节；export 只导出UTF-8。

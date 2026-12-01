@@ -31,12 +31,13 @@ for (const [profile, caps] of [['full',''], ['core',''], ['research',''], ['core
   }
   try {
     const init=await request('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'deepsentry-contract-check',version:'2.0.6'}});
-    assert.equal(init.result.serverInfo.version,'1.0.14');
+    assert.equal(init.result.serverInfo.version,'1.0.15');
     const result=await request('tools/list',{}); assert(result.result);
     const tools=new Map(result.result.tools.map(t=>[t.name,t]));
     assert(tools.has('browser_bookmarks'));
     if(profile==='full') {
-      assert.equal(tools.size,53);
+      assert.equal(tools.size,54);
+      assert(tools.has('browser_action_demo'));
       assert(tools.has('hawkeye_script_manage'));
       const search=tools.get('browser_search').inputSchema.properties;
       assert.equal(search.maxFetches.maximum,7);
@@ -50,7 +51,7 @@ for (const [profile, caps] of [['full',''], ['core',''], ['research',''], ['core
     if(caps) { assert(tools.has('hawkeye_codec'));assert(tools.has('hawkeye_script_manage'));assert(!tools.has('hawkeye_fuzz_run')); }
     if(profile==='core'&&!caps) { assert(!tools.has('hawkeye_codec'));assert(!tools.has('browser_search')); }
     for(const tool of tools.values()) { assert(tool.inputSchema.properties.page_token);assert(!tool.inputSchema.anyOf); }
-    console.log(`PASS extension 1.0.7 / server 1.0.14: profile=${profile} caps=${caps||'-'} tools=${tools.size}`);
+    console.log(`PASS extension 1.0.7 / server 1.0.15: profile=${profile} caps=${caps||'-'} tools=${tools.size}`);
   } finally {
     child.stdin.end();
     await new Promise(resolve=> { const timer=setTimeout(()=>child.kill('SIGTERM'),2000);child.once('exit',()=>{clearTimeout(timer);resolve();}); });

@@ -4,9 +4,9 @@ DeepSentry 不复制 HawkEye 的浏览器能力，而是把 HawkEye MCP 当作�
 
 ## 随附 MCP Server 契约
 
-目标是鹰眼扩展 **1.0.7**；随附 MCP Server 的独立版本为 **1.0.14**，两者版本号不同。服务文件以用户提供的鹰眼版本为源，额外保留 DeepSentry 父进程退出时的桥接清理逻辑。
+目标是鹰眼扩展 **1.0.7**；随附 MCP Server 的独立版本为 **1.0.15**，两者版本号不同。服务文件以用户提供的鹰眼版本为源，额外保留 DeepSentry 父进程退出时的桥接清理逻辑。
 
-- 完整工具集 53 个，`core` 19 个、`research` 22 个；`core --caps codec,scripts` 24 个。新增 `browser_bookmarks` 和 `hawkeye_script_manage`，按检索意图提供实际 schema。
+- 完整工具集 54 个，`core` 20 个、`research` 23 个；`core --caps codec,scripts` 25 个。包含 `browser_action_demo`、`browser_bookmarks` 和 `hawkeye_script_manage`。`browser_action_demo` 默认关闭，只在用户明确要求看操作时开启。`browser_tabs` 增加 `background`，用于不打扰当前浏览的本会话后台副本。
 - 自动默认参数仅注入当前服务器 schema 支持的字段；不为 `browser_find` 添加不支持的预算参数。用户显式参数优先，无效参数按 schema 拒绝。
 - 快照默认 `context_budget_chars=12000/max_elements=100`；find 默认 limit=12；正文/Fetch/Search 默认 12000，Research 默认 16000；evaluate 默认 maxLength=4000。长结果按 `page_token` 续读。
 - 服务器标记为不可变分页的结果完整保留，避免二次截断丢掉中部证据；text/structuredContent 只保留一份等价 JSON，已分页结果不再转成另一个 artifact。
@@ -16,11 +16,11 @@ DeepSentry 不复制 HawkEye 的浏览器能力，而是把 HawkEye MCP 当作�
 
 本次验收包含真实 stdio initialize/list_tools/call_tool 参数校验和四种 profile 发现；未将未执行的书签删除、脚本持久修改或外部 AI 调用声称为浏览器实测。用 `node scripts/verify-hawkeye-107.mjs` 可复查协议适配。
 
-### 上游 1.0.14 同步说明
+### 上游 1.0.15 同步说明
 
-- 最新上游 1.0.14 服务文件的 `const TOOLS` 区块与仓库内置版本逐字节一致：53/53 工具、名称和 schema 均无差异。
+- 最新上游 1.0.15 服务文件的 `const TOOLS` 区块与仓库内置版本逐字节一致：54/54 工具、名称和 schema 均无差异。
 - 唯一差异是上游公开文件不含 `DEEPSENTRY_MCP_PARENT_PID` 生命周期块。本仓库保留该 DeepSentry 补丁：父进程消失或 stdio EOF 时主动结束桥接，避免残留 MCP Server。
-- 同步上游时不要直接用公开文件整文件覆盖；保留本地生命周期补丁。`TestBundledHawkEyeServerKeepsDeepSentryLifecyclePatch` 会检查补丁标记，`TestHawkEyeV1014ProfileCoversAuthoritativeServerContract` 会检查 53 个工具契约。
+- 同步上游时不要直接用公开文件整文件覆盖；保留本地生命周期补丁。`TestBundledHawkEyeServerKeepsDeepSentryLifecyclePatch` 会检查补丁标记，`TestHawkEyeV1014ProfileCoversAuthoritativeServerContract` 会检查 54 个工具契约。
 
 ## 1. 连接
 
@@ -40,7 +40,7 @@ mcp_server_configs:
     required: false
 ```
 
-推荐使用本仓库随附的 HawkEye MCP Server **1.0.14**（`hawkeye-mcp-server.mjs`）。`--profile full` 暴露全部 53 个工具；`core` / `research` / `security` 会按能力裁剪，DeepSentry 只适配当前会话实际出现的工具。
+推荐使用本仓库随附的 HawkEye MCP Server **1.0.15**（`hawkeye-mcp-server.mjs`）。`--profile full` 暴露全部 54 个工具；`core` / `research` / `security` 会按能力裁剪，DeepSentry 只适配当前会话实际出现的工具。
 
 `tool_timeout_sec: 0` 或省略时，DeepSentry 客户端超时略高于 Server：`browser_research` 205 秒（Server 190）；Search / Fetch / Captcha / Fuzz / 文件上传下载 / Codec 130 秒；快照、导航、截图、表单、题目、抓包历史、主动请求、脚本和扫描等 100 秒；其余使用通用 60 秒。显式配置的超时值永远优先；如果需要 Research，不建议显式设得低于 205 秒。扩展弹窗需打开 “HawkEye Browser Automation MCP”，VIP/Pro 才能桥接。
 
@@ -53,7 +53,7 @@ mcp_server_configs:
     url: http://127.0.0.1:19016/mcp
 ```
 
-DeepSentry 允许回环 HTTP，非回环远程 MCP 仍强制 HTTPS。执行 `/mcp status` 应看到 Server 已连接和 53 个 Tools；浏览器扩展也应显示 MCP 桥已连接。同一个 `19016` 端口不要重复启动多个 HawkEye Server。
+DeepSentry 允许回环 HTTP，非回环远程 MCP 仍强制 HTTPS。执行 `/mcp status` 应看到 Server 已连接和 54 个 Tools；浏览器扩展也应显示 MCP 桥已连接。同一个 `19016` 端口不要重复启动多个 HawkEye Server。
 
 stdio 配置发现目标端口（默认 19016）**已被占用**时，不会再 spawn 抢端口，而是改用 Streamable HTTP 连接已有服务：`http://127.0.0.1:<port>/mcp`。Cursor、其他 DeepSentry、或你手动 `node hawkeye-mcp-server.mjs` 拉起的实例都可以共用。HawkEye 对 `GET /mcp` 返回 405（只接受 POST）视为服务已在线。仅当端口空闲时才由本进程拉起 stdio Server。
 
@@ -61,13 +61,13 @@ stdio 由 DeepSentry **自己拉起** 时，HawkEye MCP 进程归该二进制所
 
 Server 进程或本地桥重启后，可执行 `/mcp reconnect hawkeye` 原地重建会话并重新发现全部能力。DeepSentry 不会自动重放断线前的工具调用，因为修改型操作可能已经在浏览器端生效但响应丢失。
 
-## 2. DeepSentry 识别的 HawkEye 扩展 1.0.7 / Server 1.0.14 能力面
+## 2. DeepSentry 识别的 HawkEye 扩展 1.0.7 / Server 1.0.15 能力面
 
 | 能力链 | HawkEye MCP 工具 |
 | --- | --- |
 | 浏览与调研 | `browser_navigate/search/fetch/research/go_back/go_forward/tabs/reload` |
 | 页面定位 | `browser_snapshot/find/read_text/wait/wait_for` |
-| 真实交互 | `browser_click/hover/type/select_option/press_key/fill_form/drag/scroll/handle_dialog` |
+| 真实交互 | `browser_click/hover/type/select_option/press_key/fill_form/drag/scroll/handle_dialog/action_demo` |
 | 文件与视觉 | `browser_screenshot/file_upload/download_file/captcha_assist/resize` |
 | 浏览器证据 | `browser_security/get_console_logs/exam_questions/answer_questions` |
 | 抓包取证 | `hawkeye_capture_start/stop/state/history/inspect` + `hawkeye_request_get` |
@@ -89,7 +89,7 @@ Server 进程或本地桥重启后，可执行 `/mcp reconnect hawkeye` 原地�
 5. 下拉/清晰度用 `browser_select_option`，`value` 传可见项（如 `1080P`）。B 站倍速不要点菜单。
 6. `browser_snapshot diff=true` 验证结果。不要对同一页并行连点。
 
-大页面优先 `browser_find` / `browser_read_text`。当 `complete=false` 时，把 `context.next_page_token` **单独**作为 `page_token` 再调同一工具。1.0.14 **拒绝数字 `cursor`**，也不允许翻页时夹带 `url` / `query` / `max_elements`。DeepSentry 会自动把 `next_page_token` 收成只含 `page_token` 的续读调用，并丢掉 snapshot/click 返回里的巨大 `elements` JSON。
+大页面优先 `browser_find` / `browser_read_text`。当 `complete=false` 时，把 `context.next_page_token` **单独**作为 `page_token` 再调同一工具。1.0.15 **拒绝数字 `cursor`**，也不允许翻页时夹带 `url` / `query` / `max_elements`。DeepSentry 会自动把 `next_page_token` 收成只含 `page_token` 的续读调用，并丢掉 snapshot/click 返回里的巨大 `elements` JSON。
 
 公开检索必须带搜索运算符（`"精确短语"`、`site:`、`filetype:`、`intitle:`、`-排除`、`2020..2025`），不要只丢关键词。内网/实验环境自签证书 `browser_navigate` 会自动绕过拦截页；公网证书告警用 `browser_security` 看结构化 TLS 证据，不要靠截图判断。
 
@@ -174,7 +174,7 @@ DeepSentry 不再把所有 HawkEye MCP 调用粗暴当成同一级风险：
 
 | 现象 | 检查 |
 | --- | --- |
-| `/mcp status` 无 53 个工具 | 确认 Node 路径、Server 文件路径，以及是否启动了匹配的 HawkEye Server |
+| `/mcp status` 无 54 个工具 | 确认 Node 路径、Server 文件路径，以及是否启动了匹配的 HawkEye Server |
 | 状态显示 `disconnected` / `failed` | 先恢复 HawkEye Server 或桥，再执行 `/mcp reconnect hawkeye`；若使用 OAuth，则执行 `/mcp login hawkeye` |
 | 提示 19016 被占用 | DeepSentry 会自动改连 `http://127.0.0.1:19016/mcp`；若仍失败，确认占用进程是 HawkEye 且扩展已打开 MCP 桥 |
 | Server 已连接但工具称扩展断开 | 检查扩展 MCP 桥状态、当前端口及扩展是否重载 |
@@ -182,7 +182,7 @@ DeepSentry 不再把所有 HawkEye MCP 调用粗暴当成同一级风险：
 | Research / Fetch 稳定在 60 秒断开 | 删除过低的显式 `tool_timeout_sec`，使用 0/省略让 DeepSentry 自动适配 |
 | 只看到请求行 | 用 `hawkeye_request_get` 显式请求 `request_headers` / `request_body`；GET 的空 body 本身正常 |
 | 大页面结果不全 | 检查 `structuredContent.context.complete/next_page_token`，只传 `page_token` 续读 |
-| 报 `Numeric continuation cursors` | 1.0.14 不接受数字 `cursor`；改用上一轮返回的 `next_page_token` |
+| 报 `Numeric continuation cursors` | 1.0.15 不接受数字 `cursor`；改用上一轮返回的 `next_page_token` |
 | 验证码被刷新或 evaluate 失败 | 用 `browser_captcha_assist` analyze → solve，不要点图片、不要 `hawkeye_evaluate` 像素 |
 
 

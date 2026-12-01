@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Hx0 HawkEye MCP Server v1.0.14
+ * Hx0 HawkEye MCP Server v1.0.15
  *
  * Zero-dependency local bridge:
  *   Any MCP host --stdio / Streamable HTTP / legacy SSE--> this process
@@ -9,7 +9,7 @@
  * stdout is reserved for JSON-RPC. Diagnostics are written to stderr.
  *
  * DeepSentry local patch: honor DEEPSENTRY_MCP_PARENT_PID and exit with the
- * owning process / on stdio EOF. Keep this block when syncing upstream 1.0.14;
+ * owning process / on stdio EOF. Keep this block when syncing upstream 1.0.15;
  * the public upstream file intentionally omits host-specific lifecycle code.
  */
 import crypto from 'node:crypto';
@@ -20,7 +20,7 @@ import path from 'node:path';
 import process from 'node:process';
 
 const SERVER_NAME = 'hx0-hawkeye-mcp';
-const SERVER_VERSION = '1.0.14';
+const SERVER_VERSION = '1.0.15';
 const SEARCH_OPERATOR_GUIDE = 'When the user request is specific, or more public evidence is needed to finish the task, you MUST use Google-style search operators in browser_search/browser_research as a problem-solving step. Do not send bare keywords. Triggers: official/full names, a known site, file types (pdf/doc/xls), year/number ranges, excluding noise, unknown missing words, alternate names. Operators: "exact phrase"; " -term" (space before minus, none after); site:domain; filetype:pdf|doc|xls|ppt; * wildcard; intitle:/allintitle:; inurl:; uppercase OR or |; 2020..2025. Operator support varies by engine; relax overly strict syntax after empty results while preserving explicit user constraints. Combine to solve the question, e.g. "official title" filetype:pdf site:gov.cn. Also exactMatch, includeDomains, excludeDomains, timeRange. If the first page is noisy or incomplete, rewrite operators and search again. When general results are thin, also search well-known forums with site: zhihu.com, hupu.com, tieba.baidu.com, reddit.com, v2ex.com, github.com. For security, CVE, malware, or IOC questions, also check public threat-intel and vendor centers: threatbook.cn, x.threatbook.com, ti.360.net, ti.qianxin.com, nti.nsfocus.com, virustotal.com, freebuf.com. Example: keyword site:zhihu.com ; CVE-xxxx site:threatbook.cn. Use public pages only and cite the source. Smart search: query is the main question and queries adds distinct evidence variants; includeDomains means any listed domain. Prefer primary sources and read bodies with maxFetches or browser_research before verification claims. evidenceScore is retrieval relevance, not truth. Never cite challenge pages as evidence; disclose blockedByChallenge, degraded engines, stale cache and missing sources. Rewrite the query or change engines when evidence is insufficient. Choose source count by evidence needs, not a fixed three-site batch: maxFetches accepts 0–7, maxPages 1–15 total pages; concurrency accepts auto or 1–7 simultaneous tabs. Broad comparisons can read 5–7 independent sites concurrently, simple questions need fewer. The runtime reduces subsequent concurrency on slow/blocked pages and closes temporary tabs on cancellation.';
 const DEFAULT_WS_PORT = 19016;
 const WS_PATH = '/hx0-mcp';
@@ -138,6 +138,15 @@ async function dispatchMacNativeInput(request, signal) {
     const x = Math.round(Number(request.x));
     const y = Math.round(Number(request.y));
     if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 100_000 || Math.abs(y) > 100_000) throw new Error('Invalid native mouse coordinates');
+    const button = String(request.button || 'left'), count = request.clickCount || 1;
+    if (!['left','right','middle'].includes(button) || ![1,2].includes(count)) throw new Error('Invalid native mouse gesture');
+    if (button !== 'left' || count === 2) {
+      const focusTarget = await dispatchMacBrowserInput(request,'delay 0.01',signal);
+      const n = button === 'right' ? 1 : button === 'middle' ? 2 : 0, down = button === 'right' ? 3 : button === 'middle' ? 25 : 1, up = down+1;
+      const script = 'ObjC.import("ApplicationServices"); if (!$.CGPreflightPostEventAccess()) throw Error("Accessibility permission required"); var p=$.CGPointMake('+x+','+y+'); for(var i=1;i<='+count+';i++){var d=$.CGEventCreateMouseEvent(null,'+down+',p,'+n+'); var u=$.CGEventCreateMouseEvent(null,'+up+',p,'+n+'); $.CGEventSetIntegerValueField(d,1,i); $.CGEventSetIntegerValueField(u,1,i); $.CGEventPost(0,d); $.CGEventPost(0,u); if(i<'+count+') delay(.07);}';
+      await execNativeInput('/usr/bin/osascript',['-l','JavaScript','-e',script],{signal});
+      return {ok:true,backend:'macos_cgevent',focusTarget,kind:'mouse',action:'click',button,clickCount:count,x,y};
+    }
     const focusTarget = await dispatchMacBrowserInput(request, 'click at {' + x + ', ' + y + '}', signal);
     return { ok: true, backend: 'macos_system_events', focusTarget, kind: 'mouse', action: 'click', x, y };
   }
@@ -162,7 +171,8 @@ async function dispatchLinuxNativeInput(request, signal) {
     const x = Math.round(Number(request.x));
     const y = Math.round(Number(request.y));
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Invalid native mouse coordinates');
-    await execNativeInput('xdotool', ['mousemove', '--sync', String(x), String(y), 'click', '1'], { signal });
+    const button = request.button === 'right' ? '3' : request.button === 'middle' ? '2' : '1';
+    await execNativeInput('xdotool', ['mousemove', '--sync', String(x), String(y), 'click', '--repeat', String(request.clickCount || 1), '--delay', '70', button], { signal });
     return { ok: true, backend: 'linux_xdotool', kind: 'mouse', action: 'click', x, y };
   }
   const normalized = normalizeNativeKeyRequest(request);
@@ -183,7 +193,8 @@ async function dispatchWindowsNativeInput(request, signal) {
     const x = Math.round(Number(request.x));
     const y = Math.round(Number(request.y));
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Invalid native mouse coordinates');
-    const script = 'Add-Type -TypeDefinition \"using System; using System.Runtime.InteropServices; public static class Hx0Input { [DllImport(\\\"user32.dll\\\")] public static extern bool SetCursorPos(int X,int Y); [DllImport(\\\"user32.dll\\\")] public static extern void mouse_event(uint f,uint dx,uint dy,uint data,UIntPtr extra); }\"; [Hx0Input]::SetCursorPos(' + x + ',' + y + ') | Out-Null; [Hx0Input]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [Hx0Input]::mouse_event(4,0,0,0,[UIntPtr]::Zero)';
+    const down = request.button === 'right' ? 8 : request.button === 'middle' ? 32 : 2, up = down * 2, count = request.clickCount || 1;
+    const script = 'Add-Type -TypeDefinition \"using System; using System.Runtime.InteropServices; public static class Hx0Input { [DllImport(\\\"user32.dll\\\")] public static extern bool SetCursorPos(int X,int Y); [DllImport(\\\"user32.dll\\\")] public static extern void mouse_event(uint f,uint dx,uint dy,uint data,UIntPtr extra); }\"; [Hx0Input]::SetCursorPos(' + x + ',' + y + ') | Out-Null; for($hx0Click=0;$hx0Click -lt ' + count + ';$hx0Click++){[Hx0Input]::mouse_event(' + down + ',0,0,0,[UIntPtr]::Zero); [Hx0Input]::mouse_event(' + up + ',0,0,0,[UIntPtr]::Zero); if($hx0Click+1 -lt ' + count + '){Start-Sleep -Milliseconds 70}}';
     await execNativeInput(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { signal });
     return { ok: true, backend: 'windows_sendinput', kind: 'mouse', action: 'click', x, y };
   }
@@ -230,7 +241,7 @@ async function completeNativeInput(tool, preparedInput, result, signal, hostId) 
     const nativeInput = await dispatchNativeInputRequest(request, signal);
     inputDispatched = true;
     await new Promise((resolve) => setTimeout(resolve, 160));
-    const finalized = await callExtension('browser_native_input_finalize', { tabId: result.tabId, frameId: result.frameId, probeToken: result.probeToken }, { signal, hostId });
+    const finalized = await callExtension('browser_native_input_finalize', { tabId: result.tabId, frameId: result.frameId, probeToken: result.probeToken, ref: result.ref, stableId: result.stableId, expectedRole: tool === 'browser_click' && (preparedInput.button || 'left') === 'left' ? result.role : undefined }, { signal, hostId });
     if (!finalized || typeof finalized !== 'object') throw new Error('No native input verification result');
     const merged = Object.assign({}, result, finalized || {}, { ok: finalized?.ok !== false, inputDispatched: true, outcomeVerified: false, inputMode: request.kind === 'key' ? 'native_os_key' : 'native_os_mouse', input_mode: request.kind === 'key' ? 'native_os_key' : 'native_os_mouse', inputModes: [request.kind === 'key' ? 'native_os_key' : 'native_os_mouse'], nativeInput });
     delete merged.nativeInputRequest;
@@ -406,16 +417,26 @@ const TOOLS = [
   },
   {
     name: 'browser_captcha_assist',
-    description: 'Detect and assist with a custom or first-party CAPTCHA on the connected page. For login image codes (checkCode next to 验证码), always use this tool: action=analyze returns an upscaled crop. Read only the large dark foreground characters; ignore colorful lines and faint background glyphs. Do not hawkeye_evaluate pixel dumps, download the img src, or click the image (click refreshes). Then action=solve with authorized=true and answer. For sliders, analyze may open a gated dialog and return suggestedOffsetRatio; solve drags with a paced pointer and waits for READY/granted. Do not immediately re-solve while verification.phase is busy or the copy still says SCANNING. reCAPTCHA, hCaptcha, Turnstile, Arkose, GeeTest, Tencent and Alibaba anti-bot challenges are reported as manual_required and are never automated.',
+    description: 'Detect and assist with a custom or first-party CAPTCHA on the connected page. For login image codes (checkCode next to 验证码), always use this tool: action=analyze returns an upscaled crop. Read only the large dark foreground characters; ignore colorful lines and faint background glyphs. Do not hawkeye_evaluate pixel dumps, download the img src, or click the image (click refreshes). Then action=solve with authorized=true and answer. For sliders, analyze may open a gated dialog and returns evidence, explicit CSS geometry and an optional estimate. metrics/dryRun inspect the plan. solve reports success only after scoped acceptance, with attempts and structured failure categories. A delivered drag or disappearing dialog alone is not success. Do not immediately re-solve while verification.phase is busy or the copy still says SCANNING. reCAPTCHA, hCaptcha, Turnstile, Arkose, GeeTest, Tencent and Alibaba anti-bot challenges are reported as manual_required and are never automated.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['analyze', 'solve'], description: 'Defaults to analyze.' },
+        action: { type: 'string', enum: ['analyze', 'solve', 'metrics', 'dryRun'], description: 'Defaults to analyze. metrics/dryRun measure and plan without dragging or opening a challenge.' },
         authorized: { type: 'boolean', description: 'Required for solve. Confirms the caller is authorized to automate this first-party challenge.' },
         challengeType: { type: 'string', enum: ['auto', 'image_text', 'copy_text', 'math', 'slider'], description: 'Optional detection preference.' },
         candidateIndex: { type: 'integer', minimum: 0, maximum: 11, description: 'Choose one candidate returned by analyze. Defaults to 0.' },
         answer: { type: 'string', description: 'Recognized image/copy text or calculated arithmetic answer.' },
-        offsetRatio: { type: 'number', minimum: 0, maximum: 1, description: 'Slider target center measured from the track left edge (0) to right edge (1).' },
+        offsetRatio: { type:'number',minimum:0,maximum:1,description:'Desired absolute offset from rest, divided by ratioBasis. Default basis track_minus_handle in CSS pixels. A null/unresolved estimate is not zero.' },
+        ratioBasis: {type:'string',enum:['track_minus_handle','track_width','image_width'],description:'Explicit normalization basis; default track_minus_handle. Never guess or cycle bases blindly.'},
+        travelPx: {type:'number',minimum:0,maximum:40000,description:'Desired absolute handle offset from track start in CSS pixels; overrides offsetRatio. Restricted to measured physical travel.'},
+        handleSelector: {type:'string',maxLength:500,description:'Optional explicit first-party handle selector.'},
+        trackSelector: {type:'string',maxLength:500,description:'Optional explicit first-party track selector.'},
+        maxAttempts: {type:'integer',minimum:1,maximum:3,description:'Default 1. Additional attempts require a measured piece/gap residual, actual motion, and an unchanged still-visible challenge. No blind retries or automatic refresh.'},
+        tolerancePx: {type:'number',minimum:1,maximum:10,description:'CSS-pixel alignment tolerance for diagnostics. Alignment alone never proves acceptance.'},
+        verificationTimeoutMs:{type:'integer',minimum:1200,maximum:10000,description:'Post-drag observation window, default 2400ms. Do not stop on transient rejection copy; observe later release.'},
+        triggerSelector:{type:'string',maxLength:500,description:'Optional original action control. A disabled-to-enabled transition together with this challenge closing is correlated release evidence, never use an already-enabled unrelated control.'},
+        successSelector:{type:'string',maxLength:500,description:'Optional dedicated acceptance marker. Only newly visible after this attempt counts.'},
+        resultSelector:{type:'string',maxLength:500,description:'Optional result region whose before/after text is recorded. Old results alone never prove acceptance.'},
         submit: { type: 'boolean', description: 'Submit the containing form after filling. Defaults to false.' },
         type: { type: 'string', enum: ['png', 'jpeg'] },
       },
@@ -433,9 +454,14 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['list','search','get','backup','create','update','move','remove'] }, id: { type: 'string' }, ids: { type: 'array', items: { type: 'string' }, maxItems: 100 }, parentId: { type: 'string' }, title: { type: 'string' }, url: { type: 'string' }, query: { type: 'string' }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 500 }, index: { type: 'integer', minimum: 0 }, expectedUrl: { type: 'string' }, expectedTitle: { type: 'string' } }, additionalProperties: false },
   },
   {
+    name: 'browser_action_demo',
+    description: "Control the HawkEye action demonstration for this MCP session only. OFF BY DEFAULT. Enable with enabled=true only when the user explicitly asks to see a demonstration/show actions; disable with enabled=false after it ends. Omit enabled to inspect status. Independent of the built-in Agent toggle and background mode. Standard browser clicks, typing, keys, selections, scrolling and dragging show a virtual pointer, click feedback and keyboard; passwords are masked. Background demonstrations stay on the isolated task page without activating it just for animation. Arbitrary evaluate/user scripts are not converted into animations. Mode changes apply between task steps. Disabling or ending the MCP session clears only this session's overlays.",
+    inputSchema: { type: 'object', properties: { enabled: { type: 'boolean', description: "true enables only after the user explicitly requests a demonstration; false disables and clears this session's overlays. Omit for status." } }, additionalProperties: false },
+  },
+  {
     name: 'browser_tabs',
-    description: 'List, create, bind/select, or close real browser tabs. Selecting a tab updates the HawkEye MCP binding for subsequent calls.',
-    inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['list', 'new', 'select', 'close'] }, tabId: { type: 'integer' }, url: { type: 'string' }, active: { type: 'boolean' }, bind: { type: 'boolean' }, allWindows: { type: 'boolean' } }, additionalProperties: false },
+    description: 'List, create, bind/select, or close real browser tabs. Selecting binds subsequent calls. Only when the user explicitly asks for background work without disturbing browsing: action=background, enabled=true (optional source tabId). This creates a muted inactive task copy for this MCP session; use fresh snapshot refs there. Omit enabled to inspect mode; enabled=false restores ordinary mode and leaves result tabs open. Disable after the background task finishes. Default is ordinary foreground behavior. Background mode preserves unsaved source edits and prefers inactive task actions; advanced evaluation, scripts, dialogs, resize, fullscreen and explicit trusted/native input remain available. Necessary foreground effects are allowed and reported; never claim zero disturbance. Browser permissions still apply.',
+    inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['list', 'new', 'select', 'close', 'background'] }, enabled: { type: 'boolean' }, tabId: { type: 'integer' }, url: { type: 'string' }, active: { type: 'boolean' }, bind: { type: 'boolean' }, allWindows: { type: 'boolean' } }, additionalProperties: false },
   },
   {
     name: 'browser_reload',
@@ -490,7 +516,7 @@ const TOOLS = [
   },
   {
     name: 'browser_drag',
-    description: 'Drag one element and drop it onto another using a trusted pointer path plus HTML5 drag-and-drop events. Use for ordinary sliders, sortable lists, kanban cards, and canvas drag interactions. Use browser_captcha_assist for an authorized first-party CAPTCHA. Prefer refs from browser_snapshot for both the start and end targets; both must be in the same frame.',
+    description: 'Drag one element and drop it onto another using DOM pointer and HTML5 drag-and-drop events. These events are synthetic; verify the resulting application state. Use for ordinary sliders, sortable lists, kanban cards, and canvas drag interactions. Use browser_captcha_assist for an authorized first-party CAPTCHA. Prefer refs from browser_snapshot for both the start and end targets; both must be in the same frame.',
     inputSchema: { type: 'object', properties: { startElement: { type: 'string', description: 'Human-readable description of the element to drag.' }, startRef: { type: 'string', description: 'Start element ref from browser_snapshot.' }, startSelector: { type: 'string', description: 'Optional CSS selector for the start element.' }, endElement: { type: 'string', description: 'Human-readable description of the drop target.' }, endRef: { type: 'string', description: 'End element ref from browser_snapshot.' }, endSelector: { type: 'string', description: 'Optional CSS selector for the drop target.' } }, additionalProperties: false },
   },
   {
@@ -594,7 +620,7 @@ const TOOLS = [
   {
     name: 'hawkeye_evaluate',
     description: "Run arbitrary JavaScript in the bound page MAIN world via chrome.debugger Runtime.evaluate (DevTools-level, not subject to page script-src or the MV3 extension CSP that blocks eval/new Function). returnByValue serializes the result; console and exceptions are captured. Do not switch to USER_SCRIPT to bypass CSP: that isolated world cannot see page variables and still uses eval. Failures are classified as csp_blocked, script_syntax_error, script_runtime_error, timeout, permission_denied, debugger_unavailable, or injection_no_result.",
-    inputSchema: { type: 'object', properties: { code: { type: 'string', description: 'JavaScript to execute. Runtime completion values are captured for return, bare expressions, async/await, DOM nodes, arrays, objects, and functions.' }, world: { type: 'string', enum: ['MAIN', 'USER_SCRIPT', 'ISOLATED'], description: 'Execution world. MAIN (default) sees page variables/libraries; USER_SCRIPT is CSP-exempt but isolated; ISOLATED is the content-script world.' }, tabId: { type: 'integer', description: 'Optional tab id; defaults to the MCP-bound tab.' }, maxLength: { type: 'integer', minimum: 256, maximum: 1000000, description: 'Max characters of the serialized result/preview. Defaults to 500000.' }, timeoutMs: { type: 'integer', minimum: 250, maximum: 60000 } }, required: ['code'], additionalProperties: true },
+    inputSchema: { type: 'object', properties: { code: { type: 'string', description: 'JavaScript to execute. Runtime completion values are captured for return, bare expressions, async/await, DOM nodes, arrays, objects, and functions.' }, foreground: { type: 'boolean', description: 'Activate the task tab when this evaluation needs real foreground visibility. Allowed in background mode; the previous foreground is restored when appropriate. Media play and fullscreen are detected automatically. No page code is replayed.' }, world: { type: 'string', enum: ['MAIN', 'USER_SCRIPT', 'ISOLATED'], description: 'Execution world. MAIN (default) sees page variables/libraries; USER_SCRIPT is CSP-exempt but isolated; ISOLATED is the content-script world.' }, tabId: { type: 'integer', description: 'Optional tab id; defaults to the MCP-bound tab.' }, maxLength: { type: 'integer', minimum: 256, maximum: 1000000, description: 'Max characters of the serialized result/preview. Defaults to 500000.' }, timeoutMs: { type: 'integer', minimum: 250, maximum: 60000, description: 'Wall-clock evaluation budget including Promise waits; default 12000ms. Timeout stops waiting without replaying page actions. Inspect page state before retrying; already-started async page work may continue.' } }, required: ['code'], additionalProperties: true },
   },
   {
     name: 'hawkeye_script_upsert',
@@ -620,10 +646,30 @@ const TOOLS = [
 
 TOOLS.find((tool) => tool.name === 'hawkeye_evaluate').inputSchema.properties.include_logs = { type: 'boolean', description: 'Include captured console logs. Defaults to false; execution errors are always preserved. Use browser_get_console_logs for page console inspection.' };
 TOOLS.find((tool) => tool.name === 'browser_navigate').inputSchema.properties.include_snapshot = { type: 'boolean', description: 'Include the full post-navigation snapshot and elements. Defaults to a bounded preview with refs. Use browser_find or browser_snapshot for details without navigating again.' };
-TOOLS.find((tool) => tool.name === 'hawkeye_evaluate').description += ' Console logs are omitted by default; include_logs=true opts in.';
+TOOLS.find((tool) => tool.name === 'hawkeye_evaluate').description += ' Console logs are omitted by default; include_logs=true opts in. Completing the authorized task takes priority over staying inactive. Background evaluation may temporarily activate the task tab for media or use foreground=true when visibility is necessary; it restores the previous foreground when appropriate, while fullscreen and explicit focus requests remain visible. Inspect foregroundChanged/foregroundRestored; do not reject a task solely because it needs foreground capabilities.';
 TOOLS.find((tool) => tool.name === 'browser_navigate').description += ' Default output is a bounded page preview; include_snapshot=true restores the full observation.';
 
 const ACTION_RECEIPT_TOOLS = new Set(['browser_click', 'browser_type', 'browser_fill_form', 'browser_select_option', 'browser_press_key', 'browser_scroll', 'browser_wait', 'browser_wait_for']);
+// Keep the public MCP contract aligned with the shared browser executor.
+// Locators are parsed as literal targets by the extension; never evaluated as JS.
+const BROWSER_TARGET_SCHEMA = { type: 'string', minLength: 1, maxLength: 2048, description: 'Explicit target: a fresh ref (including f0:e5), stable ID such as id:search, CSS selector, or simple literal getByRole/getByLabel/getByPlaceholder/getByTestId/getByText/locator expression. Chained or executable code is rejected. The element field remains a human-readable description.' };
+for (const name of ['browser_click', 'browser_hover', 'browser_type', 'browser_select_option', 'browser_press_key', 'browser_wait_for']) {
+  const tool = TOOLS.find(tool => tool.name === name);
+  tool.inputSchema.properties.target = { ...BROWSER_TARGET_SCHEMA };
+  tool.inputSchema.properties.stableId ||= { type: 'string', description: 'Stable business ID from the current page, such as id:search or data-testid:submit.' };
+}
+const formFieldSchema = TOOLS.find(tool => tool.name === 'browser_fill_form').inputSchema.properties.fields.items;
+formFieldSchema.properties.target = { ...BROWSER_TARGET_SCHEMA };
+formFieldSchema.properties.stableId = { type: 'string', description: 'Stable business ID for this field.' };
+const waitTool = TOOLS.find(tool => tool.name === 'browser_wait_for');
+waitTool.inputSchema.properties.textGone = { type: 'string', minLength: 1, description: 'Wait for this text to disappear from all readable frames. When text is also set, either condition may finish the wait.' };
+waitTool.inputSchema.properties.time = { type: 'number', minimum: 0, maximum: 30, description: 'Seconds. With conditions, this is the total timeout (timeoutMs takes precedence); without conditions, wait exactly this duration. Not an extra delay before checking.' };
+waitTool.description += ' text and textGone race: return when either is satisfied. time is the condition timeout, or a fixed wait when no conditions are supplied. Unreadable frames remain a coverage limit.';
+const findTool = TOOLS.find(tool => tool.name === 'browser_find');
+findTool.inputSchema.properties.maxResults = { type: 'integer', minimum: 1, maximum: 100, description: 'Bound returned matches; takes precedence over legacy limit. match_count reports all matched lines, returned_count reports returned matches, and truncated indicates omitted matches.' };
+findTool.description += ' Use maxResults for bounded output; match_count is the total and returned_count is the number included.';
+TOOLS.find(tool => tool.name === 'browser_wait').description += ' Prefer browser_wait_for with text/textGone for dynamic content instead of repeated fixed sleeps.';
+TOOLS.find(tool => tool.name === 'browser_type').description += ' The resulting value is checked; actionability timeouts return visibleCandidates when available. Use those current-page candidates rather than retrying guessed or hidden IDs.';
 for (const tool of TOOLS) {
   if (!ACTION_RECEIPT_TOOLS.has(tool.name)) continue;
   tool.inputSchema.properties.include_elements = { type: 'boolean', description: 'Include the post-action page snapshot and element list. Defaults to false. Prefer browser_snapshot for a separate observation; never repeat an action just to fetch its page details.' };
@@ -636,6 +682,16 @@ for (const tool of TOOLS) {
   tool.inputSchema.properties.timeoutMs = { type: 'integer', minimum: 100, maximum: 10000, description: 'Actionability wait budget in milliseconds, default 2500. No click/value write occurs on timeout.' };
 }
 
+for (const name of ['browser_click','browser_hover']) {
+  const tool = TOOLS.find(row => row.name === name);
+  tool.inputSchema.properties.position = { type: 'object', properties: { x: {type:'number',minimum:0,maximum:1}, y: {type:'number',minimum:0,maximum:1} }, required:['x','y'], additionalProperties:false, description:'Optional element-relative fractions (0..1), useful for a visible canvas subcontrol. Recomputed from the current element bounds, not stale viewport pixels. Use only after inspecting the screenshot; this does not infer a canvas control state.' };
+}
+TOOLS.find(row => row.name === 'browser_hover').inputSchema.properties.hoverMode = { type:'string',enum:['auto','js','trusted'],description:'auto uses a real Chrome pointer move in ordinary mode; background auto and Firefox use DOM events. For CSS-only menus request trusted; unavailable native movement returns an error, never a click.' };
+const mouseSchema = TOOLS.find(row=>row.name==='browser_click').inputSchema.properties;
+mouseSchema.button = {type:'string',enum:['left','right','middle'],description:'Mouse button; default left. right opens a website context menu. Inspect the fresh snapshot and click the intended menu item by ref; never guess an old menu coordinate. Browser/OS native menus are not DOM-readable.'};
+mouseSchema.clickCount = {type:'integer',enum:[1,2],description:'One click or a double click; default 1. A double click sends two clicks with count 1/2 and a dblclick, never a separate extra click.'};
+mouseSchema.doubleClick = {type:'boolean',description:'Alias for clickCount:2 when clickCount is omitted.'};
+TOOLS.find(row=>row.name==='browser_scroll').inputSchema.properties.scrollMode = {type:'string',enum:['auto','dom','wheel'],description:'auto/dom scroll the page or nearest overflow container without activating the task. wheel explicitly requests real Chrome wheel input, which may activate the task. It fails when unavailable; do not silently substitute a synthetic wheel.'};
 const READ_ONLY_TOOLS = new Set(['browser_snapshot', 'browser_find', 'browser_search', 'browser_fetch', 'browser_research', 'browser_exam_questions', 'browser_read_text', 'browser_get_console_logs', 'browser_wait', 'browser_wait_for', 'hawkeye_capture_state', 'hawkeye_capture_history', 'hawkeye_capture_inspect', 'hawkeye_request_get', 'hawkeye_request_mutate', 'hawkeye_response_compare', 'hawkeye_script_list', 'hawkeye_sensitive_scan', 'hawkeye_darklink_scan']);
 const CLOSED_WORLD_TOOLS = new Set(['hawkeye_capture_start', 'hawkeye_capture_stop', 'hawkeye_capture_state', 'hawkeye_capture_history', 'hawkeye_capture_inspect', 'hawkeye_request_get', 'hawkeye_request_mutate', 'hawkeye_response_compare', 'hawkeye_scope', 'hawkeye_findings', 'hawkeye_codec', 'hawkeye_script_list', 'hawkeye_script_manage', 'hawkeye_sensitive_scan']);
 const TOOL_BY_NAME = new Map(TOOLS.map((tool) => [tool.name, tool]));
@@ -722,7 +778,7 @@ function validateSchema(schema, value, location = '$', depth = 0) {
 const TOOL_CAPABILITIES = {
   codec: ['hawkeye_codec'],
   scripts: ['hawkeye_script_list', 'hawkeye_script_manage', 'hawkeye_script_run', 'hawkeye_script_upsert'],
-  core: ['browser_navigate', 'browser_go_back', 'browser_go_forward', 'browser_snapshot', 'browser_find', 'browser_click', 'browser_hover', 'browser_type', 'browser_select_option', 'browser_press_key', 'browser_wait', 'browser_tabs', 'browser_reload', 'browser_wait_for', 'browser_fill_form', 'browser_handle_dialog', 'browser_scroll', 'browser_read_text', 'browser_bookmarks'],
+  core: ['browser_navigate', 'browser_go_back', 'browser_go_forward', 'browser_snapshot', 'browser_find', 'browser_click', 'browser_hover', 'browser_type', 'browser_select_option', 'browser_press_key', 'browser_wait', 'browser_tabs', 'browser_action_demo', 'browser_reload', 'browser_wait_for', 'browser_fill_form', 'browser_handle_dialog', 'browser_scroll', 'browser_read_text', 'browser_bookmarks'],
   research: ['browser_search', 'browser_fetch', 'browser_research'],
   vision: ['browser_screenshot', 'browser_captcha_assist', 'browser_resize', 'browser_drag'],
   files: ['browser_file_upload', 'browser_download_file'],
@@ -981,6 +1037,8 @@ class BrowserSocket {
 
 const pendingCalls = new Map();
 const requestBrowsers = new WeakMap();
+const modeHosts = new Map();
+const hostConnections = new Map();
 let activeToolCalls = 0;
 let extensionSocket = null;
 let extensionReady = false;
@@ -1009,6 +1067,12 @@ function handleExtensionMessage(raw, client) {
     if (message.protocol !== 'hx0-mcp-v1') { client.close(); return; }
     client.info = {
       version: String(message.extensionVersion || ''),
+      runtime: message.runtime && typeof message.runtime === 'object' ? {
+        profileId: String(message.runtime.profileId || '').slice(0, 80),
+        buildId: String(message.runtime.buildId || '').slice(0, 128), builtAt: String(message.runtime.builtAt || '').slice(0, 64),
+        instanceId: String(message.runtime.instanceId || '').slice(0, 80),
+        capabilities: Array.isArray(message.runtime.capabilities) ? message.runtime.capabilities.filter(value => typeof value === 'string').slice(0, 16).map(value => value.slice(0, 80)) : [],
+      } : null,
       browser: String(message.browser || ''),
       tabId: message.tabId == null ? null : Number(message.tabId),
     };
@@ -1027,7 +1091,8 @@ function handleExtensionMessage(raw, client) {
   }
 }
 
-function hx0ToolTimeoutMs(tool) {
+function hx0ToolTimeoutMs(tool, input) {
+  if (tool === 'hawkeye_evaluate') return Math.max(TOOL_TIMEOUT_MS, Math.max(250, Math.min(Number(input?.timeoutMs || input?.timeout_ms) || 12000, 60000)) + 5000);
   if (tool === 'browser_research') return 190_000;
   if (tool === 'browser_search' || tool === 'browser_fetch' || tool === 'browser_captcha_assist' || tool === 'hawkeye_fuzz_run') return 120_000;
   if (
@@ -1047,6 +1112,7 @@ function slimCaptchaAssistResult(result) {
       type: cand.type || '',
       score: cand.score,
       provider: cand.provider || '',
+      manual_required:!!cand.manual_required, triggerCandidates:cand.triggerCandidates, providerEvidence:cand.providerEvidence, scopeRef:cand.scopeRef, relatedRefs:cand.relatedRefs, evidence:cand.evidence, geometry:cand.geometry, suggestedOffsetRatio:cand.suggestedOffsetRatio,
       expression: cand.expression || '',
       answer: cand.answer || '',
       containerRef: cand.containerRef || '',
@@ -1067,6 +1133,7 @@ function slimCaptchaAssistResult(result) {
     tabId: row.tabId,
     url: row.url,
     detected: row.detected === true,
+    category:row.category, executed:row.executed, answerFilled:row.answerFilled, verification:row.verification, attempts:Array.isArray(row.attempts)?row.attempts.slice(0,3):[], execution:row.execution, geometry:row.geometry, ratioBasis:row.ratioBasis, plan:row.plan, rejectedCandidates:row.rejectedCandidates,
     manual_required: !!row.manual_required,
     suggestedOffsetRatio: row.suggestedOffsetRatio,
     expectedLength: row.expectedLength,
@@ -1094,16 +1161,45 @@ function normalizeBrowserInput(tool, input, browser) {
 
 function callExtension(tool, input, { signal, hostId } = {}) {
   if (signal?.aborted) return Promise.reject(signal.reason || new Error('MCP request cancelled'));
-  if (!extensionSocket || extensionSocket.closed || !extensionReady) {
+  const pinned = hostId && modeHosts.get(hostId);
+  let workspaceClient = pinned?.client;
+  if (workspaceClient && (workspaceClient.closed || !extensionClients.has(workspaceClient))) {
+    const profileId = workspaceClient.info?.runtime?.profileId;
+    const matching = profileId ? [...extensionClients].filter(peer => !peer.closed && peer.info?.browser === workspaceClient.info?.browser && peer.info?.runtime?.profileId === profileId) : [];
+    if (matching.length !== 1) return Promise.reject(Object.assign(new Error('The browser owning this session mode disconnected; commands were not sent to a standby browser.'), {
+      category: pinned.background ? 'background_browser_disconnected' : 'demo_browser_disconnected', retryable: true,
+      hint: 'Reconnect the same browser profile, or initialize a new MCP session for a different browser. Inspect /health connectedBrowsers and runtime build/profile identifiers.',
+    }));
+    workspaceClient = matching[0]; pinned.client = workspaceClient;
+  }
+  const client = (signal && requestBrowsers.get(signal)) || workspaceClient || extensionSocket;
+  if (!client || client.closed || !extensionClients.has(client)) {
     return Promise.reject(new Error('HawkEye extension is not connected. Enable “HawkEye Browser Automation MCP” in the extension popup.'));
   }
+  if ((tool === 'browser_click' && (input?.button && input.button !== 'left' || input?.clickCount === 2 || input?.doubleClick) || tool === 'browser_scroll' && input?.scrollMode === 'wheel') && !client.info?.runtime?.capabilities?.includes('mouse-gestures-v1')) return Promise.reject(Object.assign(new Error('The connected extension does not support the requested mouse gesture; no event was sent.'),{category:'extension_update_required',retryable:false}));
+  if (tool === 'browser_captcha_assist' && (input?.triggerSelector||input?.successSelector||input?.resultSelector||input?.verificationTimeoutMs) && !client.info?.runtime?.capabilities?.includes('captcha-verification-v2')) return Promise.reject(Object.assign(new Error('This extension does not support correlated CAPTCHA outcome signals; update/reload it before using these options.'),{category:'extension_update_required',retryable:false}));
+  if (tool === 'browser_captcha_assist' && ['solve','metrics','dryRun'].includes(input?.action) && !client.info?.runtime?.capabilities?.includes('captcha-verification-v1')) return Promise.reject(Object.assign(new Error('The connected extension lacks verified slider results and explicit geometry; update it before solving.'),{category:'extension_update_required',retryable:false}));
+  if (tool === 'browser_hover' && input?.hoverMode === 'trusted' && !client.info?.runtime?.capabilities?.includes('hover-mode-v1')) return Promise.reject(Object.assign(new Error('The connected extension does not support strict hover modes; no pointer event was sent.'), {category:'extension_update_required',retryable:false}));
+  if (['browser_click','browser_hover'].includes(tool) && input?.position && !client.info?.runtime?.capabilities?.includes('element-relative-point-v1')) return Promise.reject(Object.assign(new Error('The connected extension does not support element-relative target positions; no click was sent.'), {category:'extension_update_required',retryable:false,hint:'Update/reload the extension and MCP Server, then refresh the Host tool list.'}));
+  if (tool === 'browser_action_demo' && !client.info?.runtime?.capabilities?.includes('action-demo-v1')) return Promise.reject(Object.assign(new Error('The connected extension does not advertise MCP action demonstration support.'), {
+    category: 'extension_update_required', retryable: false, hint: 'Update and reload both the extension and MCP Server, then refresh the Host tool list. Action demonstrations stay off until explicitly enabled in this MCP session.',
+  }));
+  if (tool === 'hawkeye_evaluate' && input?.foreground === true && !client.info?.runtime?.capabilities?.includes('background-foreground-v1')) return Promise.reject(Object.assign(new Error('The connected extension does not advertise foreground evaluation support; no page code was executed.'), {
+    category: 'extension_update_required', retryable: false,
+    hint: 'Update and reload the extension as well as the MCP Server, then inspect /health runtime buildId and capabilities. A matching version number or working timeoutMs alone does not identify the loaded build.',
+  }));
   if (pendingCalls.size >= MAX_PENDING_CALLS) return Promise.reject(new Error('MCP bridge is busy; retry after outstanding calls finish'));
-  const client = (signal && requestBrowsers.get(signal)) || extensionSocket;
   if (client.closed || !extensionClients.has(client)) return Promise.reject(new Error('The browser for this request disconnected; retry after taking a new snapshot'));
   if (signal) requestBrowsers.set(signal, client);
+  if (hostId) {
+    if (!hostConnections.has(hostId)) hostConnections.set(hostId, new Set());
+    const peers = hostConnections.get(hostId);
+    for (const peer of peers) if (peer.closed || !extensionClients.has(peer)) peers.delete(peer);
+    peers.add(client);
+  }
   const id = 'mcp_' + Date.now().toString(36) + '_' + (++callSequence).toString(36);
   return new Promise((resolve, reject) => {
-    const timeoutMs = hx0ToolTimeoutMs(tool);
+    const timeoutMs = hx0ToolTimeoutMs(tool, input);
     const finish = (callback, value) => {
       if (!pendingCalls.has(id)) return;
       pendingCalls.delete(id);
@@ -1117,9 +1213,16 @@ function callExtension(tool, input, { signal, hostId } = {}) {
     };
     const timer = setTimeout(() => {
       client.sendJson({ type: 'hx0_mcp_cancel', id });
-      finish(reject, new Error('HawkEye extension did not respond within ' + Math.round(timeoutMs / 1000) + ' seconds'));
+      finish(reject, Object.assign(new Error('HawkEye extension did not respond within ' + Math.round(timeoutMs / 1000) + ' seconds'), { category: 'timeout', retryable: true }));
     }, timeoutMs);
-    pendingCalls.set(id, { client, resolve: (value) => finish(resolve, value), reject: (error) => finish(reject, error) });
+    pendingCalls.set(id, { client, resolve: (value) => {
+      if (hostId && value?.ok !== false && typeof value?.enabled === 'boolean' && (tool === 'browser_action_demo' || tool === 'browser_tabs' && input?.action === 'background')) {
+        const modes = modeHosts.get(hostId) || { client, background: false, demo: false };
+        modes.client = client; modes[tool === 'browser_action_demo' ? 'demo' : 'background'] = value.enabled;
+        if (modes.background || modes.demo) modeHosts.set(hostId, modes); else modeHosts.delete(hostId);
+      }
+      finish(resolve, value);
+    }, reject: (error) => finish(reject, error) });
     signal?.addEventListener('abort', onAbort, { once: true });
     const sent = client.sendJson({ type: 'hx0_mcp_tool_call', id, tool, hostId, input: normalizeBrowserInput(tool, input, client.info?.browser), timeoutMs });
     if (!sent) finish(reject, new Error('Failed to send command to HawkEye extension: transport unavailable or buffer full'));
@@ -1413,16 +1516,27 @@ function createRpcContext() {
   return { hostId: crypto.randomUUID(), active: new Map(), lastSeenAt: Date.now(), protocolVersion: LATEST_PROTOCOL_VERSION };
 }
 
+function waitForRpcAbort(work, signal) {
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(signal.reason || new Error('MCP request cancelled'));
+    signal.addEventListener('abort', cancel, { once: true });
+    Promise.resolve(work).then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+    if (signal.aborted) cancel();
+  });
+}
+
 function cancelRpcContext(context, reason) {
   pruneSnapshots(Date.now(), context.hostId);
-  extensionSocket?.sendJson({ type: 'hx0_mcp_host_closed', hostId: context.hostId });
+  for (const owner of hostConnections.get(context.hostId) || []) owner.sendJson({ type: 'hx0_mcp_host_closed', hostId: context.hostId });
+  hostConnections.delete(context.hostId);
+  modeHosts.delete(context.hostId);
   for (const controller of context.active.values()) controller.abort(new Error(reason));
   context.active.clear();
 }
 
 const stdioContext = createRpcContext();
 
-async function handleRpc(message, context = createRpcContext()) {
+async function handleRpc(message, context = createRpcContext(), transportSignal) {
   if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0') return rpcError(null, -32600, 'Invalid Request');
   const id = message.id;
   const hasId = Object.prototype.hasOwnProperty.call(message, 'id');
@@ -1446,7 +1560,7 @@ async function handleRpc(message, context = createRpcContext()) {
         protocolVersion: (context.protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(message.params?.protocolVersion) ? message.params.protocolVersion : LATEST_PROTOCOL_VERSION),
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: SERVER_NAME, title: 'Hx0 HawkEye Browser Automation & Security Testing', version: SERVER_VERSION },
-        instructions: 'Enable HawkEye Browser Automation MCP in the Hx0 HawkEye extension popup. Start with browser_snapshot, then prefer browser_find for a specific target and diff=true for incremental state; request boxes only for spatial reasoning. Use fresh refs and stable business ids; refresh the snapshot after navigation or a stale_ref error. Use browser_fill_form for multiple known fields. Each MCP session has its own tab binding; same-tab writes are ordered and reads have bounded concurrency. Read context.next_page_token with the same tool and page_token alone to continue the immutable cached result within two minutes. Never repeat a write to obtain another output page. Numeric cursors above zero are rejected. Tools are filtered by the configured capability profile. Cancellation is best-effort and does not undo completed actions. For exact clicks put the accessible name in text (element is description-only). browser_click auto mode resolves the smallest real target and verifies route changes. Use browser_select_option for selects/comboboxes/custom dropdowns and never click a decorative arrow. For a custom first-party CAPTCHA, call browser_captcha_assist action=analyze and inspect its returned image; never hawkeye_evaluate or download the captcha img. Image codes: read the large dark characters only, then action=solve with authorized=true and answer. Sliders: confirm suggestedOffsetRatio then solve. Third-party anti-bot challenges always require manual completion. For public knowledge, use browser_search, browser_fetch, or browser_research. ' + SEARCH_OPERATOR_GUIDE + ' Active request replay and bounded fuzz testing require an explicitly authorized hawkeye_scope.',
+        instructions: 'Enable HawkEye Browser Automation MCP in the Hx0 HawkEye extension popup. Start with browser_snapshot, then prefer browser_find for a specific target and diff=true for incremental state; request boxes only for spatial reasoning. Use fresh refs and stable business ids; refresh the snapshot after navigation or a stale_ref error. The target field also accepts CSS and simple literal locators; locator strings are parsed, never evaluated as code. When an action fails with visibleCandidates, select a real visible candidate instead of guessing an old ID. browser_wait_for accepts text/textGone as competing conditions and time in seconds as the total timeout. browser_find accepts maxResults and distinguishes total match_count from returned_count. Use browser_fill_form for multiple known fields. Each MCP session has its own tab binding; same-tab writes are ordered and reads have bounded concurrency. Read context.next_page_token with the same tool and page_token alone to continue the immutable cached result within two minutes. Never repeat a write to obtain another output page. Numeric cursors above zero are rejected. Tools are filtered by the configured capability profile. Cancellation is best-effort and does not undo completed actions. For exact clicks put the accessible name in text (element is description-only). Mouse gestures accept button:left/right/middle and clickCount:1/2. Right-click a website row, take a fresh snapshot, then choose its menu item by ref; browser/OS native menus are not DOM-readable. browser_scroll auto/dom targets the nearest overflow container; wheel requests real Chrome mouse-wheel input and may activate the task. browser_click auto mode resolves the smallest real target and verifies route changes. Use browser_select_option for selects/comboboxes/custom dropdowns and never click a decorative arrow. For a custom first-party CAPTCHA, call browser_captcha_assist action=analyze and inspect its returned image; never hawkeye_evaluate or download the captcha img. Image codes: read the large dark characters only, then action=solve with authorized=true and answer. Sliders: inspect CSS geometry and ratioBasis (default track_minus_handle); null estimates are unresolved, never zero. metrics/dryRun plan without dragging. solve requires observed scoped acceptance, with verification and attempts. An emitted drag or closed dialog is not proof. Do not blindly repeat or cycle ratio bases. Third-party anti-bot challenges always require manual completion. Action demonstrations are OFF BY DEFAULT and separate from background mode and the built-in Agent toggle. Only when the user explicitly requests a demonstration/show actions/操作演示, call browser_action_demo with enabled=true, perform standard browser actions, then disable it with enabled=false. Omit enabled to inspect status. Never enable demonstrations just because a task is running or background mode is on. Default to ordinary foreground browser behavior. Only for an explicit user request such as background work / do not disturb browsing / 后台执行 / 不要干扰浏览, first call browser_tabs with action=background and enabled=true, optionally tabId; then snapshot the isolated muted task page. Subsequent calls use the task workspace and prefer inactive execution. Advanced page scripts, media control, fullscreen, dialogs, resize and explicit trusted/native input are available; necessary foreground interaction is allowed. Completing the authorized task takes priority over staying inactive. Use foreground capabilities when needed without an extra background-only approval; report actual effects. For evaluation that needs visibility use foreground=true. Media playback can borrow the task foreground, and fullscreen or explicit focus can remain visible. Browser permission errors remain errors, not background policy blocks. When the task finishes, call browser_tabs action=background enabled=false; result tabs remain open. No background request means keep ordinary mode. For public knowledge, use browser_search, browser_fetch, or browser_research. ' + SEARCH_OPERATOR_GUIDE + ' Active request replay and bounded fuzz testing require an explicitly authorized hawkeye_scope.',
       });
     }
     if (method === 'ping') {
@@ -1464,6 +1578,8 @@ async function handleRpc(message, context = createRpcContext()) {
       }
       if (params.arguments !== undefined && (!params.arguments || typeof params.arguments !== 'object' || Array.isArray(params.arguments))) return rpcError(id, -32602, 'Tool arguments must be an object');
       const input = params.arguments || {};
+      if (context.transient && name === 'browser_action_demo' && input.enabled === true) return rpcError(id, -32602, 'Action demonstration requires an initialized MCP session; it cannot be enabled by stateless HTTP.', { category: 'stateful_session_required' });
+      if (context.transient && name === 'browser_tabs' && input.action === 'background' && input.enabled === true) return rpcError(id, -32602, 'Background mode requires an initialized MCP session (stdio, SSE or HTTP with mcp-session-id). Stateless HTTP has no stable task binding.', { category: 'stateful_session_required' });
       if (Object.hasOwn(input, 'cursor') && input.cursor !== 0) return rpcError(id, -32602, 'Numeric continuation cursors are unstable and no longer accepted; use context.next_page_token', { category: 'unstable_cursor', hint: 'Request a fresh result with cursor omitted, then send page_token alone.' });
       const validation = validateSchema(TOOL_BY_NAME.get(name).inputSchema, input);
       if (validation.length) return rpcError(id, -32602, 'Invalid tool arguments: ' + validation.map(e => e.path + ' ' + e.message).join('; ').slice(0, 1500), { category: 'invalid_arguments', hint: 'Fix the listed parameter paths before retrying; no browser action was executed.', errors: validation });
@@ -1471,29 +1587,42 @@ async function handleRpc(message, context = createRpcContext()) {
         const content = continueResultPage(name, input, context);
         return rpcResult(id, compatibleToolResult({ ...content, ...(content.structuredContent.ok === false ? { isError: true } : {}) }, context));
       }
+      const previous = context.active.get(id);
+      if (previous?.signal.aborted) context.active.delete(id);
+      // IDs belong to the MCP session, not a TCP socket. A disconnected or
+      // cancelled request releases its ID; genuinely concurrent reuse is invalid.
       if (context.active.has(id)) return rpcError(id, -32600, 'Duplicate in-flight request id');
       if (activeToolCalls >= MAX_PENDING_CALLS) return rpcError(id, -32000, 'MCP bridge is busy; retry after outstanding calls finish');
       const controller = new AbortController();
       context.active.set(id, controller);
       activeToolCalls += 1;
       const signal = controller.signal;
+      const onDisconnect = () => controller.abort(new Error('MCP HTTP request disconnected'));
+      transportSignal?.addEventListener('abort', onDisconnect, { once: true });
+      if (transportSignal?.aborted) onDisconnect();
+      const deadline = setTimeout(() => controller.abort(Object.assign(new Error('MCP request deadline exceeded; inspect page state before retrying'), { category: 'timeout', retryable: true })), hx0ToolTimeoutMs(name, input) + 10000);
       try {
-        const preparedInput = await prepareToolInput(name, params.arguments || {});
-        signal.throwIfAborted();
-        const bridgeInput = extensionToolInput(name, preparedInput);
-        const initialResult = await callExtension(name, bridgeInput, { signal, hostId: context.hostId });
-        signal.throwIfAborted();
-        const result = await completeNativeInput(name, bridgeInput, initialResult, signal, context.hostId);
-        signal.throwIfAborted();
-        const content = await toolResultContent(name, result, preparedInput, context);
-        if (signal.aborted) return null;
-        return rpcResult(id, compatibleToolResult({ ...content, ...(result?.ok === false ? { isError: true } : {}) }, context));
+        return await waitForRpcAbort((async () => {
+          const preparedInput = await prepareToolInput(name, params.arguments || {});
+          signal.throwIfAborted();
+          const bridgeInput = extensionToolInput(name, preparedInput);
+          const initialResult = await callExtension(name, bridgeInput, { signal, hostId: context.hostId });
+          signal.throwIfAborted();
+          const result = await completeNativeInput(name, bridgeInput, initialResult, signal, context.hostId);
+          signal.throwIfAborted();
+          const content = await toolResultContent(name, result, preparedInput, context);
+          if (signal.aborted) return null;
+          return rpcResult(id, compatibleToolResult({ ...content, ...(result?.ok === false ? { isError: true } : {}) }, context));
+        })(), signal);
       } catch (error) {
-        if (signal.aborted) return null;
+        if (signal.aborted && signal.reason?.category !== 'timeout') return null;
+        if (signal.aborted) error = signal.reason;
         if (error.rpcCode) return rpcError(id, error.rpcCode, error.message, { category: error.category, hint: error.hint });
-        const failed = { ok: false, value: null, error: String(error && error.message || error), hint: null };
+        const failed = { ok: false, value: null, error: String(error && error.message || error), category: error.category, retryable: error.retryable === true, hint: error.hint || (error.category === 'timeout' ? 'Inspect the current page before retrying; completed or still-running page actions are not automatically replayed.' : null) };
         return rpcResult(id, compatibleToolResult({ isError: true, ...await toolResultContent(name, failed, params.arguments || {}) }, context));
       } finally {
+        clearTimeout(deadline);
+        transportSignal?.removeEventListener('abort', onDisconnect);
         activeToolCalls -= 1;
         if (context.active.get(id) === controller) context.active.delete(id);
       }
@@ -1605,8 +1734,14 @@ async function handleHttpRpc(request, res) {
   }
   const transient = !context;
   context ||= createRpcContext(); // Stateless calls have no stable binding or pagination session.
-  const response = await handleRpc(payload, context);
-  if (transient) cancelRpcContext(context, 'Stateless HTTP request finished');
+  if (transient) context.transient = true;
+  const requestController = new AbortController();
+  const onDisconnect = () => { if (!res.writableEnded) requestController.abort(new Error('MCP HTTP client disconnected')); };
+  res.on('close', onDisconnect);
+  let response;
+  try { response = await handleRpc(payload, context, requestController.signal); }
+  finally { res.off('close', onDisconnect); if (transient) cancelRpcContext(context, 'Stateless HTTP request finished'); }
+  if (res.destroyed || res.writableEnded) return;
   headers['mcp-protocol-version'] = context.protocolVersion;
   if (!response) res.writeHead(202, { 'cache-control': 'no-store', ...headers }).end();
   else writeJson(res, 200, response, headers);

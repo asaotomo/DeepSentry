@@ -40,7 +40,7 @@ v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来�
 
 ## v2.0.7 更新（2026-12-01）
 
-本版新增 **智能脱敏、Console 串口管理、连接热切换与自然语言设置**，继续保留多 Agent、远程巡检、聊天机器人、Office/PDF 文档与审计证据。当前共 **82 个内置工具、15 个协作角色**。
+本版新增 **智能脱敏、Console 串口管理、连接热切换与自然语言设置**，继续保留多 Agent、远程巡检、聊天机器人、Office/PDF 文档与审计证据。当前共 **82 个内置工具、15 个协作角色**。随附 HawkEye MCP Server 为 **1.0.15**，深度适配 **54** 个工具。
 
 - **智能脱敏：** 可选正则映射或独立本地小模型 + 正则，支持 LM Studio、Ollama、vLLM 与自定义兼容接口。发送前在本机识别和替换，工具参数在本机还原后仍按原有权限执行；本地模型失败可暂停，或按配置提示后回退正则。开关默认关闭，规则与模型识别不能保证覆盖所有敏感值。
 - **Console 串口：** `--init` 选择 Console 后，由 Agent 直接执行设备命令；登录通过本机私有输入框补充，密码隐藏输入。独立 `deepsentry console` 保留手动维护方式。
@@ -144,7 +144,7 @@ v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来�
 | Word 版式 | 封面标题跟报告走。先结论再细节和建议，截图跟在对应章节后面。主机状态按成功、空输出、失败和未执行分色 |
 | 临时文件台 | 对当前目标的一个目录说「启动网页文件服务」。浏览器打开回传的本机地址，支持分片和断点上传下载；需要 FTP 客户端时用 `protocol=ftp` 或 `both` |
 | 每天自动巡 | 无验证码的固定检查可定时跑；要人眼看验证码的，请从聊天里触发 |
-| 鹰眼 MCP 深度适配 | [Hx0 鹰眼](https://hx0studio.com/) 是我们做的浏览器自动化。DeepSentry 按 扩展 1.0.7 / MCP Server 1.0.14 的 53 个工具做了点对点适配（登录、截图、验证码辅助、长页续读），不是通用转发 |
+| 鹰眼 MCP 深度适配 | [Hx0 鹰眼](https://hx0studio.com/) 是我们做的浏览器自动化。DeepSentry 按 扩展 1.0.7 / MCP Server 1.0.15 的 54 个工具做了点对点适配（登录、截图、验证码辅助、长页续读），不是通用转发 |
 | FofaMap MCP 深度适配 | [FofaMap](https://hx0studio.com/) 是我们做的 FOFA 资产测绘客户端。DeepSentry 按 v2.0.1 的 15 个工具做了点对点适配（账户、规则、搜索、翻页、导出），密钥仍留在 FofaMap 里 |
 | 视觉模型 | 常见多模态型号会自动识别截图；纯文本模型不会被硬塞图片 |
 | DeepSeek 搜索与思考 | 官方 Search API 按需加载；`/search on\|off` 切换联网；`/thinking on\|off\|low\|high\|max` 与 `/thinking budget 96k` 控制思考模式、强度和输出预算 |
@@ -975,7 +975,7 @@ sglang, localai, custom
 
 ### 浏览器级网页能力
 
-已连接 HawkEye 扩展 1.0.7 / MCP Server 1.0.14 时，打开/播放真实网页（尤其 B 站、倍速、全屏）走 HawkEye，**不要**用内置 `browser_browse`。B 站播放任务先 `load_skill("bilibili-play")`：按 URL 导航、合集用 `?p=N`、倍速设 `video.playbackRate`、全屏 `press_key f`、黑屏截图改用 canvas 抓帧。大页面续读只传 `page_token`；验证码走 `browser_captcha_assist`。详见 [DeepSentry × Hx0 HawkEye MCP 深度适配](docs/HawkEye-MCP-深度适配.md)。
+已连接 HawkEye 扩展 1.0.7 / MCP Server 1.0.15 时，打开/播放真实网页（尤其 B 站、倍速、全屏）走 HawkEye，**不要**用内置 `browser_browse`。B 站播放任务先 `load_skill("bilibili-play")`：按 URL 导航、合集用 `?p=N`、倍速设 `video.playbackRate`、全屏 `press_key f`、黑屏截图改用 canvas 抓帧。大页面续读只传 `page_token`；验证码走 `browser_captcha_assist`。详见 [DeepSentry × Hx0 HawkEye MCP 深度适配](docs/HawkEye-MCP-深度适配.md)。
 
 未连接 HawkEye 时，Agent 才优先调用 `browser_browse`，创建一个可持续复用的隔离浏览器会话：
 
@@ -1794,7 +1794,7 @@ mcp_servers:
 
 Agent 会协商 MCP 协议并分页读取 Tools、Resources、Resource Templates 与 Prompts；`list_changed` 会原子热刷新能力。MCP Tools 使用 Server 提供的 JSON Schema 作为一等原生函数暴露；紧凑 profile 会把有限 schema 预算分给与当前任务最相关及已经调用过的 MCP 工具，其余工具仍可通过 `agent_action` 按需调用。工具使用 `<server>__<tool>` 规范名，只有不冲突时才提供短别名，避免多个 Server 同名工具互相覆盖。
 
-HawkEye MCP 会启用 MCP Server 1.0.14 全部 53 工具的本地能力契约，而不只是通用 MCP 转发：最新上游服务文件的 `TOOLS` schema 已逐字节核对，53/53 工具同名同 schema；唯一上游差异是公开文件不含 DeepSentry 的 `DEEPSENTRY_MCP_PARENT_PID` 生命周期补丁，本仓库保留该补丁。紧凑模型会按当前意图选中抓包、拦截、Research、真实手势、视觉、播放、验证码或审计工具链；默认超时按工具提升到 100/130/205 秒，文件上传下载和 Codec 使用 130 秒，表单/题目/历史/主动请求/脚本/扫描使用 100 秒。HawkEye 已连通时覆盖内置 `browser_browse`。B 站播放先加载 `bilibili-play`：倍速用 `video.playbackRate`，全屏用 `press_key f`，合集用 `?p=N`，全屏黑屏用 canvas 抓帧。常规浏览、标签页新建/选中、点击输入、trusted input、播放校验 JS、抓包启停以及拦截启停不再打断 Agent 弹确认；`browser_fill_form submit=true` 和 `browser_handle_dialog accept` 会确认副作用；Scope 变更、Replay/Fuzz、请求放行/丢弃、上传和任意 JS 等真正高风险动作保留强确认。需 `userActivation` 时明确使用 `clickMode/inputMode=trusted`，大页面把 `next_page_token` 作为 `page_token` 单独续读（1.0.14 拒绝数字 `cursor`）；拦截任务必须 `disable` 收尾，连接关闭时还有最后的防挂起清理。HawkEye 或其他 MCP 返回的图片会保存到 `reports/mcp-artifacts/`（可用 `DEEPSENTRY_MCP_ARTIFACT_DIR` 覆盖），校验哈希后作为下一轮视觉输入。安装、工具矩阵、工作流和 Firefox 真实输入排障见 [DeepSentry × Hx0 HawkEye MCP 深度适配](docs/HawkEye-MCP-深度适配.md)。
+HawkEye MCP 会启用 MCP Server 1.0.15 全部 54 工具的本地能力契约，而不只是通用 MCP 转发：最新上游服务文件的 `TOOLS` schema 已逐字节核对，54/54 工具同名同 schema；唯一上游差异是公开文件不含 DeepSentry 的 `DEEPSENTRY_MCP_PARENT_PID` 生命周期补丁，本仓库保留该补丁。紧凑模型会按当前意图选中抓包、拦截、Research、真实手势、视觉、播放、验证码或审计工具链；默认超时按工具提升到 100/130/205 秒，文件上传下载和 Codec 使用 130 秒，表单/题目/历史/主动请求/脚本/扫描使用 100 秒。HawkEye 已连通时覆盖内置 `browser_browse`。B 站播放先加载 `bilibili-play`：倍速用 `video.playbackRate`，全屏用 `press_key f`，合集用 `?p=N`，全屏黑屏用 canvas 抓帧。常规浏览、标签页新建/选中、点击输入、trusted input、播放校验 JS、抓包启停以及拦截启停不再打断 Agent 弹确认；`browser_fill_form submit=true` 和 `browser_handle_dialog accept` 会确认副作用；Scope 变更、Replay/Fuzz、请求放行/丢弃、上传和任意 JS 等真正高风险动作保留强确认。需 `userActivation` 时明确使用 `clickMode/inputMode=trusted`，大页面把 `next_page_token` 作为 `page_token` 单独续读（1.0.15 拒绝数字 `cursor`）；拦截任务必须 `disable` 收尾，连接关闭时还有最后的防挂起清理。HawkEye 或其他 MCP 返回的图片会保存到 `reports/mcp-artifacts/`（可用 `DEEPSENTRY_MCP_ARTIFACT_DIR` 覆盖），校验哈希后作为下一轮视觉输入。安装、工具矩阵、工作流和 Firefox 真实输入排障见 [DeepSentry × Hx0 HawkEye MCP 深度适配](docs/HawkEye-MCP-深度适配.md)。
 
 FofaMap MCP 会启用 v2.0.1 全部 15 个工具的本地契约：资产查询先检查账户/字段，产品规则使用 `fofa_rules` 返回的 `app=`，查询先 `fofa_validate_query` 再 `fofa_search`，翻页原样传递 `next_cursor`（也接受该字段作为 `cursor` 别名）。`fofa_export`/`nuclei_plan` 的嵌套 `request` 可由扁平 `query`/`targets` 自动包装。只有用户明确授权主动扫描时才走 `nuclei_plan → 人工确认 → nuclei_execute`；查询类低风险、导出/计划中风险、执行扫描高风险。连接后先 `load_skill("fofamap")`。安装、密钥边界、stdio/HTTP 配置和完整工具矩阵见 [DeepSentry × FofaMap MCP 适配](docs/FofaMap-MCP-适配.md)。
 
@@ -2218,7 +2218,7 @@ docs/操作手册.md          详细中文操作手册
 docs/文档能力.md          Office / PDF 阅读与生成
 docs/聊天机器人接入.md    通讯工具绑定与指令
 docs/终端接入与每日巡检.md  无桌面绑定与巡检流程
-hawkeye-mcp-server.mjs   随附的 Hx0 鹰眼 MCP Server 1.0.14（扩展1.0.7）
+hawkeye-mcp-server.mjs   随附的 Hx0 鹰眼 MCP Server 1.0.15（扩展1.0.7）
 inspection.example.yaml  巡检设备清单（聊天 + 可选固定采集）
 config.example.yaml      配置模板
 build.sh                 一键交叉编译脚本
@@ -2238,7 +2238,7 @@ DeepSentry is developed by [Hx0 Studio](https://hx0studio.com/).
 
 同一工作室的配套产品：
 
-- [鹰眼 HawkEye](https://hx0studio.com/)：浏览器自动化，DeepSentry 已深度适配其扩展1.0.7 / MCP 1.0.14
+- [鹰眼 HawkEye](https://hx0studio.com/)：浏览器自动化，DeepSentry 已深度适配其扩展1.0.7 / MCP 1.0.15
 - [FofaMap](https://hx0studio.com/)：FOFA 资产测绘客户端，DeepSentry 已深度适配其 MCP v2.0.1
 
 Author: asaotomo

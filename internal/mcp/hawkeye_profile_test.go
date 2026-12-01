@@ -19,8 +19,8 @@ import (
 )
 
 func TestHawkEyeV1014ProfileCoversAuthoritativeServerContract(t *testing.T) {
-	if got := len(HawkEyeKnownToolNames()); got != 53 {
-		t.Fatalf("HawkEye extension 1.0.7 / server 1.0.14 tool count=%d, want 53", got)
+	if got := len(HawkEyeKnownToolNames()); got != 54 {
+		t.Fatalf("HawkEye extension 1.0.7 / server 1.0.15 tool count=%d, want 54", got)
 	}
 	sourcePath := ""
 	for _, candidate := range []string{
@@ -40,8 +40,8 @@ func TestHawkEyeV1014ProfileCoversAuthoritativeServerContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(raw)
-	if !strings.Contains(source, "const SERVER_VERSION = '1.0.14'") {
-		t.Fatalf("expected HawkEye server 1.0.14 for extension 1.0.7, got %s", sourcePath)
+	if !strings.Contains(source, "const SERVER_VERSION = '1.0.15'") {
+		t.Fatalf("expected HawkEye server 1.0.15 for extension 1.0.7, got %s", sourcePath)
 	}
 	start := strings.Index(source, "const TOOLS = [")
 	if start < 0 {
@@ -106,7 +106,13 @@ func TestHawkEyeRiskIsActionAware(t *testing.T) {
 		{"hawkeye_intercept", map[string]string{"action": "enable"}, MCPRiskLow},
 		{"hawkeye_intercept", map[string]string{"action": "release"}, MCPRiskHigh},
 		{"browser_tabs", map[string]string{"action": "new"}, MCPRiskLow},
+		{"browser_tabs", map[string]string{"action": "background"}, MCPRiskLow},
 		{"browser_tabs", map[string]string{"action": "close"}, MCPRiskMedium},
+		{"browser_action_demo", nil, MCPRiskLow},
+		{"browser_action_demo", map[string]string{"enabled": "true"}, MCPRiskLow},
+		{"browser_captcha_assist", map[string]string{"action": "metrics"}, MCPRiskLow},
+		{"browser_captcha_assist", map[string]string{"action": "dryRun"}, MCPRiskLow},
+		{"browser_captcha_assist", map[string]string{"action": "solve"}, MCPRiskMedium},
 		{"browser_fill_form", map[string]string{"fields": "[]"}, MCPRiskLow},
 		{"browser_fill_form", map[string]string{"fields": "[]", "submit": "true"}, MCPRiskMedium},
 		{"browser_handle_dialog", map[string]string{"action": "accept"}, MCPRiskMedium},
@@ -162,7 +168,7 @@ func TestBundledHawkEyeServerKeepsDeepSentryLifecyclePatch(t *testing.T) {
 	}
 	source := string(raw)
 	for _, marker := range []string{
-		"const SERVER_VERSION = '1.0.14'",
+		"const SERVER_VERSION = '1.0.15'",
 		"DEEPSENTRY_MCP_PARENT_PID",
 		"ownedByDeepSentry",
 		"stdio input ended; owned MCP server exiting with DeepSentry",
