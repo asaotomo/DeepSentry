@@ -142,7 +142,7 @@ cp config.example.yaml "$OUTPUT_DIR/config.example.yaml"
 cp hawkeye-mcp-server.mjs "$OUTPUT_DIR/hawkeye-mcp-server.mjs"
 mkdir -p "$OUTPUT_DIR/docs"
 # Public guides are explicit: local research notes and evidence are never copied.
-for guide in "Computer-Use.md" "操作手册.md" "HawkEye-MCP-深度适配.md" "FofaMap-MCP-适配.md" "聊天机器人接入.md" "终端接入与每日巡检.md" "DeepSeek-适配.md" "DeepSeek-Search.md" "文档能力-2.0.6.md" "Remote-Connections.md" "Verification-2.0.6.md" "Operator-2.0.7.md" "Verification-2.0.7.md" "Cases-2.0.7.md"; do
+for guide in "Computer-Use.md" "操作手册.md" "HawkEye-MCP-深度适配.md" "FofaMap-MCP-适配.md" "聊天机器人接入.md" "终端接入与每日巡检.md" "DeepSeek-适配.md" "DeepSeek-Search.md" "文档能力-2.0.6.md" "Remote-Connections.md" "Operator-2.0.7.md" "Verification-2.0.7.md" "Cases-2.0.7.md"; do
   cp "docs/$guide" "$OUTPUT_DIR/docs/$guide"
   release_artifacts+=("docs/$guide")
 done
@@ -158,11 +158,9 @@ for notice in LICENSE DEEPSENTRY.md DEEPSENTRY-PATCH.json; do
   cp "third_party/xcrypto/$notice" "$OUTPUT_DIR/docs/ssh-crypto/$notice"
   release_artifacts+=("docs/ssh-crypto/$notice")
 done
-mkdir -p "$OUTPUT_DIR/assets"
-cp assets/DeepSentry-v2.0.7-poster.png "$OUTPUT_DIR/assets/DeepSentry-v2.0.7-poster.png"
 cp LICENSE "$OUTPUT_DIR/LICENSE"
 cp SECURITY.md "$OUTPUT_DIR/SECURITY.md"
-release_artifacts+=("README.md" "CHANGELOG.md" "VERSION" "LICENSE" "SECURITY.md" "Computer-Use.md" "config.example.yaml" "hawkeye-mcp-server.mjs" "assets/DeepSentry-v2.0.7-poster.png")
+release_artifacts+=("README.md" "CHANGELOG.md" "VERSION" "LICENSE" "SECURITY.md" "Computer-Use.md" "config.example.yaml" "hawkeye-mcp-server.mjs")
 # Bundled playbooks must travel with standalone binaries. Keep them in a
 # build-owned directory so project/user Skill roots are never overwritten.
 bundled_dir="$OUTPUT_DIR/bundled-skills"

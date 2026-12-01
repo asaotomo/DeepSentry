@@ -149,7 +149,7 @@
 
 - 发布包按明确的公开文件清单生成 SHA256，使用 UTF-8 ZIP 文件名与原子替换，避免中文文档名称乱码。
 - 修复当前 Swift 工具链的通用 macOS helper 构建兼容性；配置、密钥、运行报告和内部发布材料不随包分发。
-- 验证范围及复跑命令见 [2.0.6 验证说明](docs/Verification-2.0.6.md)。Windows/Linux 桌面和旧版 macOS 仍需目标真机验收。
+- Windows/Linux 桌面和旧版 macOS 仍需目标真机验收。
 
 ## [2.0.5 Ultimate] - 2026-09-24
 

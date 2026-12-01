@@ -30,7 +30,7 @@ DeepSentry 2.0.6 支持 SSH、SFTP、FTP/FTPS、Telnet 和原生 TCP/SOCKS5/HTTP
 
 **独立实现复验：**系统 OpenSSH_10.3p1（服务 banner SSH-2.0-OpenSSH_10.3），在临时目录和 loopback 端口启动临时服务，仅允许临时公钥及 SFTP；配置强制 group1-SHA1、AES-256-CBC、HMAC-MD5、ssh-rsa。生产客户端使用 strict known_hosts，成功认证并完成 80,000 字节 SFTP 文件写入/回读一致性检查。该结果证明跨实现兼容，不是“实测某个历史版本”。临时服务和密钥随测试退出清理，未改系统 SSH 服务设置。
 
-复验命令和已知限制见 [验证说明](Verification-2.0.6.md)。
+复验命令和已知限制见 [验证说明](Verification-2.0.7.md)。
 
 ## SFTP 文件服务
 
