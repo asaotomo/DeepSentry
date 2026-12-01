@@ -29,7 +29,8 @@ v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来�
 2. **Console 与连接热切换**：串口设备可直接交给 Agent 管理，`/mode` 在本地、SSH、SFTP、Telnet、FTP、Fleet 与 Console 之间切换。
 3. **自然语言设置与文档交付**：直接描述配置变更，或读取日志后生成脱敏 Word；沿用微信 / QQ / 飞书等聊天接入、定时巡检和审计证据。
 
-![DeepSentry v2.0.7 Ultimate 功能海报](assets/DeepSentry-v2.0.7-poster.png)
+<img width="1672" height="941" alt="DeepSentry-v2 0 7-poster" src="https://github.com/user-attachments/assets/d751eaa8-dba4-4cff-a3e8-36f9e4785516" />
+
 
 > **授权范围**：只允许在你拥有或已获得明确书面授权的系统上使用。禁止未授权扫描、入侵、破坏、绕过访问控制或任何违法用途。
 
