@@ -203,7 +203,7 @@ func (s *Service) sendQQFile(ctx context.Context, c config.ChatChannel, m Messag
 	if m.Group {
 		path = "/v2/groups/" + url.PathEscape(m.Chat) + "/files"
 	}
-	_, err = apiJSON(ctx, s.client, "POST", "https://api.sgroup.qq.com"+path, map[string]string{"Authorization": "QQBot " + token}, map[string]any{
+	_, err = apiJSON(ctx, s.client, "POST", qqAPIBase+path, map[string]string{"Authorization": "QQBot " + token}, map[string]any{
 		"file_type": fileType, "file_data": base64.StdEncoding.EncodeToString(plain), "srv_send_msg": true, "file_name": name,
 	})
 	return err

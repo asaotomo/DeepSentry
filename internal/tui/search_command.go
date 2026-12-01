@@ -82,5 +82,5 @@ func searchStatusText(cfg config.Config) string {
 }
 
 func searchCredentialGuidance() string {
-	return "主模型为 DeepSeek 时会自动复用 api_key；其它主模型请在 config.yaml 的 search 段设置 api_key（base_url 默认 https://api.deepseek.com），或让 Agent 用 config_manage patch {\"search.api_key\":\"...\"} 写入（尽量在本地编辑，避免密钥进入对话）。"
+	return "主模型为 DeepSeek 时会自动复用 api_key；其它主模型请在 config.yaml 的 search 段设置 api_key（base_url 默认 https://api.deepseek.com）。普通对话不能写入这把密钥。"
 }

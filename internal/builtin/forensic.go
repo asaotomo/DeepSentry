@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"bytes"
+	"compress/bzip2"
 	"compress/gzip"
 	"fmt"
 	"io"
@@ -251,19 +252,65 @@ func ReadLog(rt Runtime, path string, lines int, pattern string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+	switch {
+	case isJournal(raw):
+		if rt.Exec == nil {
+			return "", fmt.Errorf("这是 systemd journal 二进制，没有执行器可调用 journalctl")
+		}
+		out, err := rt.Exec.Run(fmt.Sprintf("journalctl --file=%s -n %d --no-pager -o short", shellQuote(path), lines))
+		if err != nil {
+			return "", fmt.Errorf("这是 systemd journal 二进制。journalctl 未取到正文: %w", err)
+		}
+		return formatLogOutput(rt, path, []byte(out), lines, pattern, "journalctl")
+	case isGzip(raw), isBzip2(raw):
+		data, mode, err := decompressLog(raw)
+		if err != nil {
+			return "", err
+		}
+		return formatLogOutput(rt, path, data, lines, pattern, mode)
+	case isXZ(raw), isZstd(raw):
+		tool := "xz"
+		mode := "xz"
+		if isZstd(raw) {
+			tool, mode = "zstd", "zstd"
+		}
+		if rt.Exec == nil {
+			return "", fmt.Errorf("识别为 %s，当前没有执行器可解压", mode)
+		}
+		out, err := rt.Exec.Run(fmt.Sprintf("%s -dc %s 2>/dev/null | head -c %d", tool, shellQuote(path), maxDecompressed))
+		if err != nil {
+			return "", fmt.Errorf("识别为 %s，解压失败: %w", mode, err)
+		}
+		return formatLogOutput(rt, path, []byte(out), lines, pattern, mode+" 解压")
+	default:
+		return formatLogOutput(rt, path, raw, lines, pattern, "纯文本")
+	}
+}
+
+func isGzip(raw []byte) bool { return len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b }
+func isBzip2(raw []byte) bool {
+	return len(raw) >= 3 && raw[0] == 'B' && raw[1] == 'Z' && raw[2] == 'h'
+}
+func isXZ(raw []byte) bool {
+	return len(raw) >= 6 && raw[0] == 0xfd && raw[1] == '7' && raw[2] == 'z' && raw[3] == 'X' && raw[4] == 'Z' && raw[5] == 0
+}
+func isZstd(raw []byte) bool {
+	return len(raw) >= 4 && raw[0] == 0x28 && raw[1] == 0xb5 && raw[2] == 0x2f && raw[3] == 0xfd
+}
+func isJournal(raw []byte) bool { return bytes.HasPrefix(raw, []byte("LPKSHHRH")) }
+
+func decompressLog(raw []byte) ([]byte, string, error) {
+	if isGzip(raw) {
 		gz, err := gzip.NewReader(bytes.NewReader(raw))
 		if err != nil {
-			return "", err
+			return nil, "", err
 		}
 		defer gz.Close()
-		decompressed, err := io.ReadAll(io.LimitReader(gz, maxDecompressed))
-		if err != nil {
-			return "", err
-		}
-		return formatLogOutput(rt, path, decompressed, lines, pattern, "gzip 自动解压")
+		data, err := io.ReadAll(io.LimitReader(gz, maxDecompressed))
+		return data, "gzip 自动解压", err
 	}
-	return formatLogOutput(rt, path, raw, lines, pattern, "纯文本")
+	data, err := io.ReadAll(io.LimitReader(bzip2.NewReader(bytes.NewReader(raw)), maxDecompressed))
+	return data, "bzip2 自动解压", err
 }
 
 func formatLogOutput(rt Runtime, path string, data []byte, lines int, pattern, mode string) (string, error) {

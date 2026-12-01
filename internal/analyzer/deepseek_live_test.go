@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ai-edr/internal/config"
+	"ai-edr/internal/testutil"
 )
 
 // Opt-in integration checks. They call the real, billable DeepSeek API and are
@@ -16,6 +17,9 @@ func deepSeekLiveConfig(t *testing.T) config.Config {
 	t.Helper()
 	if os.Getenv("DEEPSENTRY_LIVE_DEEPSEEK") != "1" {
 		t.Skip("set DEEPSENTRY_LIVE_DEEPSEEK=1 to call the real (billable) DeepSeek API")
+	}
+	if os.Getenv("DEEPSENTRY_DEEPSEEK_TEST_KEY") != "" {
+		return testutil.DeepSeekLiveConfig(t)
 	}
 	if _, err := os.Stat("../../config.yaml"); err != nil {
 		t.Skip("config.yaml is not available in this checkout")

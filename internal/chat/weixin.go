@@ -17,10 +17,17 @@ import (
 
 const weixinBase = "https://ilinkai.weixin.qq.com"
 
+// Official iLink client version is 0x00MMNNPP. 3.0.0 from
+// @tencent-weixin/openclaw-weixin encodes to 196608.
+const (
+	weixinClientVersion  = "196608"
+	weixinChannelVersion = "3.0.0"
+)
+
 func weixinHeaders(token string) map[string]string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
-	h := map[string]string{"AuthorizationType": "ilink_bot_token", "X-WECHAT-UIN": base64.StdEncoding.EncodeToString([]byte(strconv.FormatUint(uint64(binary.BigEndian.Uint32(b[:])), 10))), "iLink-App-ClientVersion": "1", "iLink-App-Id": "bot"}
+	h := map[string]string{"AuthorizationType": "ilink_bot_token", "X-WECHAT-UIN": base64.StdEncoding.EncodeToString([]byte(strconv.FormatUint(uint64(binary.BigEndian.Uint32(b[:])), 10))), "iLink-App-ClientVersion": weixinClientVersion, "iLink-App-Id": "bot"}
 	if token != "" {
 		h["Authorization"] = "Bearer " + token
 	}
@@ -37,7 +44,7 @@ func weixinAPI(ctx context.Context, client *http.Client, base, token, endpoint s
 	return apiJSON(ctx, client, method, strings.TrimRight(base, "/")+"/ilink/bot/"+endpoint, weixinHeaders(token), body)
 }
 func weixinMetadata() map[string]string {
-	return map[string]string{"channel_version": "1.0.0", "bot_agent": "DeepSentry/1.0.0"}
+	return map[string]string{"channel_version": weixinChannelVersion, "bot_agent": "DeepSentry/2.0.7"}
 }
 func (s *Service) runWeixin(ctx context.Context, c config.ChatChannel, update func(string)) {
 	base := c.APIURL

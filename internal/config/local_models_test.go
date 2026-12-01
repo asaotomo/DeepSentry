@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -102,7 +103,7 @@ func TestApplyLocalRuntimeContextUsesLoadedLMStudioInstance(t *testing.T) {
 		if r.URL.Path != "/api/v1/models" {
 			t.Errorf("unexpected LM Studio path: %s", r.URL.Path)
 		}
-		fmt.Fprint(w, `{"models":[{"key":"openai/gpt-oss-20b","max_context_length":131072,"loaded_instances":[{"id":"openai/gpt-oss-20b","config":{"context_length":15687}}],"capabilities":{"trained_for_tool_use":true}}]}`)
+		fmt.Fprint(w, `{"models":[{"key":"openai/gpt-oss-20b","max_context_length":131072,"loaded_instances":[{"id":"openai/gpt-oss-20b","config":{"context_length":15687}}],"capabilities":{"vision":false,"trained_for_tool_use":true}}]}`)
 	}))
 	defer server.Close()
 	cfg := Config{Provider: "lmstudio", ApiURL: server.URL + "/v1", ModelName: "openai/gpt-oss-20b"}
@@ -110,8 +111,9 @@ func TestApplyLocalRuntimeContextUsesLoadedLMStudioInstance(t *testing.T) {
 	if err != nil || info.ContextWindowTokens != 15687 || !info.NativeToolsKnown || !info.NativeToolsSupported {
 		t.Fatalf("runtime info=%+v err=%v", info, err)
 	}
-	if cfg.ContextWindowTokens != 15687 || cfg.EffectiveModelCapabilities().DetectionSource != "local-runtime" || !cfg.LocalNativeToolsAvailable {
-		t.Fatalf("loaded context not applied: %+v", cfg)
+	caps := cfg.EffectiveModelCapabilities()
+	if cfg.ContextWindowTokens != 0 || caps.ContextWindowTokens != 15_687 || caps.DetectionSource != "local-runtime" || caps.SupportsVision || caps.VisionSource != "local-runtime" || !cfg.LocalNativeToolsAvailable {
+		t.Fatalf("loaded capability metadata not applied: %+v, configured window %d", caps, cfg.ContextWindowTokens)
 	}
 	if got := cfg.ModelDisplayInfo(); !strings.Contains(got, "ctx=15.7K[运行时]") {
 		t.Fatalf("runtime context source not shown: %q", got)
@@ -122,11 +124,45 @@ func TestApplyLocalRuntimeContextUsesLoadedLMStudioInstance(t *testing.T) {
 	}
 }
 
+func TestLocalModelRuntimeSurvivesReloadForTheSamePrimary(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/models" {
+			t.Errorf("unexpected LM Studio path: %s", r.URL.Path)
+		}
+		fmt.Fprint(w, `{"models":[{"key":"local-model","loaded_instances":[{"id":"running-model","config":{"context_length":8192}}],"capabilities":{"vision":true}}]}`)
+	}))
+	t.Cleanup(server.Close)
+	path := selfConfigFixture(t)
+	raw := fmt.Sprintf("provider: lmstudio\napi_url: %q\napi_key: none\nmodel_name: running-model\ncontext_window_tokens: 0\nvision_mode: auto\n", server.URL+"/v1")
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := GlobalConfig.RefreshPrimaryCatalog(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ManageConfig(map[string]string{"action": "set", "key": "terminal_theme", "value": "dark"}); err != nil {
+		t.Fatal(err)
+	}
+	caps := GlobalConfig.EffectiveModelCapabilities()
+	if GlobalConfig.ContextWindowTokens != 0 || GlobalConfig.VisionMode != "auto" || caps.ContextWindowTokens != 8192 || caps.DetectionSource != "local-runtime" || !caps.SupportsVision || caps.VisionSource != "local-runtime" {
+		t.Fatalf("unrelated settings reload lost runtime metadata: %+v", caps)
+	}
+	if _, err := ManageConfig(map[string]string{"action": "set", "key": "model_name", "value": "new-model"}); err != nil {
+		t.Fatal(err)
+	}
+	if caps := GlobalConfig.EffectiveModelCapabilities(); caps.DetectionSource == "local-runtime" || caps.VisionSource == "local-runtime" {
+		t.Fatalf("model change reused old runtime metadata: %+v", caps)
+	}
+}
+
 func TestDiscoverLocalModelRuntimeOllamaUsesRunningContext(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/proxy/api/ps":
-			fmt.Fprint(w, `{"models":[{"model":"qwen3:14b","context_length":8192}]}`)
+			fmt.Fprint(w, `{"models":[{"model":"qwen3:latest","context_length":8192}]}`)
 		case "/proxy/api/show":
 			fmt.Fprint(w, `{"capabilities":["completion","tools"]}`)
 		default:
@@ -134,8 +170,8 @@ func TestDiscoverLocalModelRuntimeOllamaUsesRunningContext(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	info, err := DiscoverLocalModelRuntime(context.Background(), "ollama", server.URL+"/proxy/v1", "none", "qwen3:14b")
-	if err != nil || info.ContextWindowTokens != 8192 || !info.NativeToolsKnown || !info.NativeToolsSupported {
+	info, err := DiscoverLocalModelRuntime(context.Background(), "ollama", server.URL+"/proxy/v1", "none", "qwen3")
+	if err != nil || info.ContextWindowTokens != 8192 || !info.Vision.Known || info.Vision.Supported || !info.NativeToolsKnown || !info.NativeToolsSupported {
 		t.Fatalf("Ollama runtime=%+v err=%v", info, err)
 	}
 }

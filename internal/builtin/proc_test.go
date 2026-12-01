@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -32,6 +33,38 @@ func TestParseHexIPPort(t *testing.T) {
 	}
 	if ip != "127.0.0.1" || port != 22 {
 		t.Fatalf("got %s:%d", ip, port)
+	}
+	ip, port, err = parseHexIPPort("00000000000000000000000001000000:0050")
+	if err != nil || ip != "::1" || port != 80 {
+		t.Fatalf("ipv6 localhost = %s:%d %v", ip, port, err)
+	}
+	ip, _, err = parseHexIPPort("0000000000000000FFFF00000100007F:1F90")
+	if err != nil || ip != "127.0.0.1" {
+		t.Fatalf("ipv4-mapped = %s %v", ip, err)
+	}
+}
+
+func TestSelectProcPIDsKeepsRecentProcesses(t *testing.T) {
+	pids := []int{1, 2, 3, 4, 100, 200, 9000}
+	got := selectProcPIDs(pids, 4)
+	if len(got) != 4 || got[0] != 1 || got[len(got)-1] != 9000 {
+		t.Fatalf("selection = %v", got)
+	}
+}
+
+func TestAnnotateNetstatJoinsPID(t *testing.T) {
+	out := annotateNetstat("  TCP  0.0.0.0:135  0.0.0.0:0  LISTENING  1234\n", "\"chrome.exe\",\"1234\",\"Console\",\"1\",\"12 K\"\n")
+	if !strings.Contains(out, "1234  chrome.exe") {
+		t.Fatalf("pid not joined: %s", out)
+	}
+}
+
+func TestTCPDumpUsableRejectsMissingCommand(t *testing.T) {
+	if tcpdumpUsable("tcpdump: command not found", fmt.Errorf("exit")) {
+		t.Fatal("missing tcpdump was treated as a capture")
+	}
+	if !tcpdumpUsable("tcpdump: listening on eth0\nIP 10.0.0.1 > 10.0.0.2", nil) {
+		t.Fatal("real tcpdump header was rejected")
 	}
 }
 

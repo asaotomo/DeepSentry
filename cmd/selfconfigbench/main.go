@@ -239,7 +239,7 @@ func run(source, output, only string) error {
 
 				return agent.HandleAction(ctx, a)
 			}})
-		executor.Current.Close()
+		executor.Active().Close()
 		afterData, _ := os.ReadFile(path)
 		file := viper.New()
 		file.SetConfigType("yaml")

@@ -44,8 +44,44 @@ func TestFormatFleetResults(t *testing.T) {
 		{Target: config.TargetConfig{Name: "b", Protocol: "ftp", Host: "f"}, Success: false, Error: "no shell", Duration: time.Millisecond},
 	}
 	out := FormatFleetResults(results)
-	if !strings.Contains(out, "1/2 成功") || !strings.Contains(out, "[ERR] b") {
+	if !strings.Contains(out, "1/2 成功") || !strings.Contains(out, "[ERR] b") || !strings.Contains(out, "【批量汇总】") || !strings.Contains(out, "不能写成正常") {
 		t.Fatalf("unexpected format: %s", out)
+	}
+}
+
+func TestFormatFleetResultsGroupsFailuresAndEmptyOutput(t *testing.T) {
+	results := []FleetResult{
+		{Target: config.TargetConfig{Name: "web-01", Protocol: "ssh", Host: "192.0.2.1"}, Error: "connection reset by peer"},
+		{Target: config.TargetConfig{Name: "web-02", Protocol: "ssh", Host: "192.0.2.2"}, Error: "connection   reset by peer"},
+		{Target: config.TargetConfig{Name: "web-03", Protocol: "ssh", Host: "192.0.2.3"}, Success: true, Output: "   "},
+		{Target: config.TargetConfig{Name: "web-04", Protocol: "ssh", Host: "192.0.2.4"}, Success: true, Output: strings.Repeat("界", 700), Duration: 2 * time.Millisecond},
+	}
+	out := FormatFleetResults(results)
+	for _, want := range []string{
+		"成功 1 · 成功但无输出 1 · 失败 2",
+		"2 台 connection reset by peer：web-01、web-02",
+		"成功但无输出",
+		"原文已截断",
+		"不判断磁盘、内存、端口或告警是否健康",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q\n%s", want, out)
+		}
+	}
+}
+
+func TestHostInspectionSkipReasonKeepsServersAndSkipsDevices(t *testing.T) {
+	if reason := HostInspectionSkipReason(config.TargetConfig{Protocol: "ssh", DeviceType: "auto"}); reason != "" {
+		t.Fatal(reason)
+	}
+	if reason := HostInspectionSkipReason(config.TargetConfig{Protocol: "ssh", DeviceType: "linux"}); reason != "" {
+		t.Fatal(reason)
+	}
+	if reason := HostInspectionSkipReason(config.TargetConfig{Name: "sw", Protocol: "ssh", DeviceType: "huawei"}); !strings.Contains(reason, "网络设备") {
+		t.Fatal(reason)
+	}
+	if reason := HostInspectionSkipReason(config.TargetConfig{Name: "files", Protocol: "ftp"}); !strings.Contains(reason, "fleet_file") {
+		t.Fatal(reason)
 	}
 }
 

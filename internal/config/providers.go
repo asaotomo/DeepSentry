@@ -1,8 +1,10 @@
 package config
 
 import (
+	"math"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // Provider 预设 LLM 厂商
@@ -31,6 +33,7 @@ const (
 	ProviderLocalAI    Provider = "localai"
 	ProviderXAI        Provider = "xai"
 	ProviderGrok       Provider = "grok"
+	ProviderOpenRouter Provider = "openrouter"
 	ProviderCustom     Provider = "custom"
 )
 
@@ -61,6 +64,8 @@ type ModelPreset struct {
 	Provider            Provider
 	ID                  string
 	ContextWindowTokens int
+	MaxInputTokens      int
+	MaxOutputTokens     int
 	SupportsVision      bool
 }
 
@@ -70,7 +75,7 @@ type ModelPreset struct {
 var AllProviders = []ProviderPreset{
 	{
 		ID: ProviderOpenAI, DisplayName: "OpenAI",
-		APIURL: "https://api.openai.com/v1", Model: "gpt-6-astra",
+		APIURL: "https://api.openai.com/v1", Model: "gpt-6.2-astra",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIResponses, NativeTools: false,
 	},
 	{
@@ -174,6 +179,11 @@ var AllProviders = []ProviderPreset{
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: true,
 	},
 	{
+		ID: ProviderOpenRouter, DisplayName: "OpenRouter",
+		APIURL:    "https://openrouter.ai/api/v1",
+		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: false,
+	},
+	{
 		ID: ProviderGrok, DisplayName: "Grok (alias)",
 		APIURL: "https://api.x.ai/v1", Model: "grok-4.7",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: true,
@@ -203,13 +213,16 @@ var AllModelPresets = []ModelPreset{
 	{Provider: ProviderMimo, ID: "mimo-v2.5", ContextWindowTokens: 1_000_000, SupportsVision: true},
 	{Provider: ProviderMimo, ID: "mimo-v2.5-pro", ContextWindowTokens: 1_000_000},
 	{Provider: ProviderMimo, ID: "mimo-v2.5-pro-ultraspeed", ContextWindowTokens: 1_000_000},
+	{Provider: ProviderOpenAI, ID: "gpt-6.2-astra", ContextWindowTokens: 1_050_000, MaxInputTokens: 922_000, MaxOutputTokens: 128_000, SupportsVision: true},
+	{Provider: ProviderOpenAI, ID: "gpt-6.2-sol", ContextWindowTokens: 1_050_000, MaxInputTokens: 922_000, MaxOutputTokens: 128_000, SupportsVision: true},
+	{Provider: ProviderOpenAI, ID: "gpt-6.1-terra", ContextWindowTokens: 1_050_000, MaxOutputTokens: 128_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-6-astra", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-6", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "chatgpt-6", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "chatgpt6", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-6-sol", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-6-terra", ContextWindowTokens: 1_050_000, SupportsVision: true},
-	{Provider: ProviderOpenAI, ID: "gpt-6-luna", ContextWindowTokens: 1_050_000, SupportsVision: true},
+	{Provider: ProviderOpenAI, ID: "gpt-6-luna", ContextWindowTokens: 1_050_000, MaxOutputTokens: 128_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-5.6", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-5.6-sol", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-5.6-terra", ContextWindowTokens: 1_050_000, SupportsVision: true},
@@ -414,12 +427,18 @@ func (c *Config) EffectiveAPIProtocol() string {
 	return strings.ToLower(strings.TrimSpace(c.APIProtocol))
 }
 
+const (
+	defaultLLMTimeoutSec = 120
+	// MaxLLMTimeoutSeconds is the largest whole-second Go duration.
+	MaxLLMTimeoutSeconds = math.MaxInt64 / int64(time.Second)
+)
+
 // EffectiveLLMTimeout 单步 LLM 超时秒
 func (c *Config) EffectiveLLMTimeout() int {
 	if c.LLMTimeoutSec > 0 {
 		return c.LLMTimeoutSec
 	}
-	return 120
+	return defaultLLMTimeoutSec
 }
 
 // EffectiveLLMRetries 重试次数
@@ -507,7 +526,7 @@ func ProviderModelSuggestions(provider string) []string {
 	ids := []string{p.Model}
 	switch p.ID {
 	case ProviderOpenAI:
-		ids = append(ids, "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol")
+		ids = append(ids, "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna")
 	case ProviderAnthropic:
 		ids = append(ids, "claude-fable-5-1", "claude-sonnet-5", "claude-haiku-4-5-20251001")
 	case ProviderGoogle:

@@ -110,6 +110,56 @@ func observe(t *testing.T, s *Service) *Observation {
 func clickArgs(o *Observation) map[string]string {
 	return map[string]string{"action": "click", "x": "100", "y": "50", "observation_id": o.ID, "action_id": "test-click-1"}
 }
+func TestBrowserAndTradingAppsAcceptDesktopInput(t *testing.T) {
+	s, b := fixture(t)
+	b.state.Foreground = "42:Safari"
+	b.state.AppID = "com.apple.Safari:pid:42"
+	o := observe(t, s)
+	got := s.Call(context.Background(), "test-session", clickArgs(o))
+	if !got.OK || !got.InputDispatched || b.calls != 1 {
+		t.Fatalf("browser click was blocked: %#v calls=%d", got, b.calls)
+	}
+
+	s, b = fixture(t)
+	b.state.Foreground = "9:同花顺"
+	o = observe(t, s)
+	typed := clickArgs(o)
+	typed["action"] = "type"
+	typed["text"] = "600000"
+	typed["action_id"] = "test-type-trade"
+	delete(typed, "x")
+	delete(typed, "y")
+	if got = s.Call(context.Background(), "test-session", typed); !got.OK || !got.InputDispatched || b.calls != 1 {
+		t.Fatalf("trading app typing was blocked: %#v calls=%d", got, b.calls)
+	}
+
+	s, b = fixture(t)
+	b.state.Foreground = "7:Cursor Agents"
+	b.state.AppID = "com.todesktop.230313mzl4w4u92:pid:7"
+	o = observe(t, s)
+	typed = clickArgs(o)
+	typed["action"] = "type"
+	typed["text"] = "ls"
+	typed["action_id"] = "test-type-1"
+	delete(typed, "x")
+	delete(typed, "y")
+	if got = s.Call(context.Background(), "test-session", typed); got.Category != "app_restricted" || b.calls != 0 {
+		t.Fatalf("terminal typing was sent: %#v", got)
+	}
+	if got = s.Call(context.Background(), "test-session", clickArgs(o)); !got.OK || !got.InputDispatched || b.calls != 1 {
+		t.Fatalf("terminal click should stay allowed: %#v calls=%d", got, b.calls)
+	}
+
+	s, b = fixture(t)
+	b.state.Foreground = "3:Finder"
+	b.state.AppID = "com.apple.finder:pid:3"
+	o = observe(t, s)
+	got = s.Call(context.Background(), "test-session", clickArgs(o))
+	if !got.OK || !strings.Contains(got.AccessNote, "访达或系统设置") {
+		t.Fatalf("finder click missing access note: %#v", got)
+	}
+}
+
 func TestObserveClickMappingAndDedup(t *testing.T) {
 	s, b := fixture(t)
 	o := observe(t, s)
@@ -130,6 +180,28 @@ func TestObserveClickMappingAndDedup(t *testing.T) {
 		t.Fatalf("id reuse accepted: %#v", got)
 	}
 }
+
+func TestReplayedInputDoesNotReattachAnOutdatedScreenshot(t *testing.T) {
+	for _, refresh := range []bool{false, true} {
+		s, b := fixture(t)
+		o := observe(t, s)
+		args := clickArgs(o)
+		first := s.Call(context.Background(), "test-session", args)
+		if first.Observation == nil {
+			t.Fatal("input did not produce a screenshot")
+		}
+		if refresh {
+			observe(t, s)
+		} else {
+			later := s.now().Add(61 * time.Second)
+			s.now = func() time.Time { return later }
+		}
+		receipt := s.Call(context.Background(), "test-session", args)
+		if !receipt.Replayed || !receipt.ObservationRequired || receipt.Observation != nil || !receipt.InputDispatched || b.calls != 1 {
+			t.Fatalf("stale receipt presented as a new frame: %+v", receipt)
+		}
+	}
+}
 func TestFullActionLedgerForgetsExpiredReceipts(t *testing.T) {
 	s, _ := fixture(t)
 	old := time.Now().Add(-2 * seenRetention)
@@ -141,6 +213,36 @@ func TestFullActionLedgerForgetsExpiredReceipts(t *testing.T) {
 	}
 	if len(s.seen) != 1 {
 		t.Fatalf("expired receipts kept: %d", len(s.seen))
+	}
+}
+
+func TestNorm1000UsesTheClosedScreenshotRange(t *testing.T) {
+	r := Request{Action: "click", X: 0, Y: 1000, Norm1000: true}
+	o := Observation{Width: 1280, Height: 720, State: State{X: 0, Y: 0, Width: 1280, Height: 720}}
+	aim, err := screenshotAim(r, o)
+	if err != nil || aim.X != 0 || aim.Y != 719 || aim.Space != "screenshot_pixels" {
+		t.Fatalf("aim=%#v err=%v", aim, err)
+	}
+	if err := mapCoordinates(&r, o); err != nil {
+		t.Fatal(err)
+	}
+	if r.X != 0 || r.Y != 719 {
+		t.Fatalf("norm1000 (0,1000) mapped to desktop %d,%d, want 0,719", r.X, r.Y)
+	}
+	if _, err := denormalize1000(1001, 100); err == nil {
+		t.Fatal("norm1000 accepted a value outside 0..1000")
+	}
+}
+
+func TestAppsReportsOnlyTheFrontApplication(t *testing.T) {
+	s, b := fixture(t)
+	b.state.Foreground = "9:微信"
+	got := s.Call(context.Background(), "test-session", map[string]string{"action": "apps"})
+	if !got.OK || len(got.Apps) != 1 || got.Apps[0].Name != "微信" || got.Apps[0].ID != "9" || !got.Apps[0].Front {
+		t.Fatalf("apps=%#v", got)
+	}
+	if !ReadOnly("apps") {
+		t.Fatal("apps should stay read-only")
 	}
 }
 

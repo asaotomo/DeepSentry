@@ -58,15 +58,29 @@ func normalizeEmojiSpacing(s string) string {
 	for i, cluster := range clusters {
 		if i > 0 {
 			prev := clusters[i-1]
-			if !clusterHasWhitespace(prev) && !clusterHasWhitespace(cluster) &&
-				((isEmojiCluster(prev) && isWordCluster(cluster)) ||
-					(isWordCluster(prev) && isEmojiCluster(cluster))) {
+			if needsEmojiSeparator(prev, cluster) {
 				b.WriteByte(' ')
 			}
 		}
 		b.WriteString(cluster)
 	}
 	return b.String()
+}
+
+func needsEmojiSeparator(previous, next string) bool {
+	if previous == "" || next == "" || clusterHasWhitespace(previous) || clusterHasWhitespace(next) {
+		return false
+	}
+	return (isEmojiCluster(previous) && (isWordCluster(next) || strings.ContainsAny(next, "「『“‘（(["))) || (isWordCluster(previous) && isEmojiCluster(next))
+}
+
+func lastDisplayCluster(s string) string {
+	g := uniseg.NewGraphemes(s)
+	var last string
+	for g.Next() {
+		last = g.Str()
+	}
+	return last
 }
 
 func clusterHasWhitespace(cluster string) bool {
@@ -79,6 +93,9 @@ func clusterHasWhitespace(cluster string) bool {
 }
 
 func isWordCluster(cluster string) bool {
+	if isEmojiCluster(cluster) {
+		return false
+	}
 	for _, r := range cluster {
 		return unicode.IsLetter(r) || unicode.IsDigit(r)
 	}

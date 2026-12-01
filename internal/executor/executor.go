@@ -169,7 +169,8 @@ func safeUTF8BytePrefix(s string, maxBytes int) string {
 }
 
 func effectiveMaxOutputBytes() int {
-	return config.GlobalConfig.EffectiveSSHMaxOutputBytes()
+	cfg := config.CurrentConfig()
+	return cfg.EffectiveSSHMaxOutputBytes()
 }
 
 // Executor 接口定义了执行器的标准行为
@@ -194,13 +195,14 @@ type ModeReporter interface {
 }
 
 func CurrentMode() string {
-	if Current == nil {
+	ex := Active()
+	if ex == nil {
 		return "local"
 	}
-	if m, ok := Current.(ModeReporter); ok {
-		return m.Mode()
+	if mode, ok := ex.(ModeReporter); ok {
+		return mode.Mode()
 	}
-	if Current.IsRemote() {
+	if ex.IsRemote() {
 		return "remote"
 	}
 	return "local"
@@ -226,63 +228,28 @@ func emitModeSwitch(format string, args ...interface{}) {
 
 // Reconnect 断线后重新初始化执行器
 func Reconnect(cfg config.Config) error {
-	if Current != nil {
-		Current.Close()
-		Current = nil
+	next, err := NewConfigured(cfg, nil)
+	if err != nil {
+		return err
 	}
-	return Init(cfg)
+	previous := SwapActive(next)
+	if previous != nil {
+		previous.Close()
+	}
+	return nil
 }
 
-// Init 初始化执行器
 func Init(cfg config.Config) error {
-	mode := strings.ToLower(strings.TrimSpace(cfg.TargetProtocol))
-	if mode == "" {
-		switch {
-		case cfg.SSHHost != "":
-			mode = "ssh"
-		case cfg.TelnetHost != "":
-			mode = "telnet"
-		case cfg.FTPHost != "":
-			mode = "ftp"
-		default:
-			mode = "local"
-		}
+	return InitWithConsoleAuth(cfg, nil)
+}
+
+func InitWithConsoleAuth(cfg config.Config, auth ConsoleAuthPrompt) error {
+	next, err := NewConfigured(cfg, auth)
+	if err != nil {
+		return err
 	}
-	switch mode {
-	case "ssh":
-		e, err := newSSHExecutor(cfg)
-		if err != nil {
-			return err
-		}
-		Current = e
-		emitModeSwitch("🔌 [模式切换] 已连接至远程主机 (SSH): %s@%s\n", cfg.SSHUser, cfg.SSHHost)
-	case "sftp":
-		e, err := newSFTPExecutor(cfg)
-		if err != nil {
-			return err
-		}
-		Current = e
-		emitModeSwitch("已连接 SFTP 文件服务: %s@%s\n", cfg.SSHUser, cfg.SSHHost)
-	case "telnet":
-		e, err := newTelnetExecutor(cfg)
-		if err != nil {
-			return err
-		}
-		Current = e
-		emitModeSwitch("🔌 [模式切换] 已连接至远程主机 (Telnet): %s@%s\n", cfg.TelnetUser, cfg.TelnetHost)
-	case "ftp":
-		e, err := newFTPExecutor(cfg)
-		if err != nil {
-			return err
-		}
-		Current = e
-		emitModeSwitch("🔌 [模式切换] 已连接至远程主机 (FTP): %s@%s\n", cfg.FTPUser, cfg.FTPHost)
-	case "local":
-		Current = &LocalExecutor{}
-		emitModeSwitch("🔌 [模式切换] 本地执行模式\n")
-	default:
-		return fmt.Errorf("不支持的 target_protocol: %s", mode)
-	}
+	SwapActive(next)
+	emitModeSwitch("🔌 [模式切换] %s\n", ConnectionInfo(cfg, next))
 	return nil
 }
 
@@ -566,12 +533,12 @@ func rawSSHLikeGuidance(toolName, cmdStr string) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("已拦截控制端裸 %s 命令，避免进入交互式密码提示导致 TUI 卡住。\n", toolName))
 	b.WriteString("原因: `ssh/scp/sftp` 子进程不会读取 DeepSentry config.yaml 中的 targets 密码；OpenSSH 会直接向终端请求密码，而底部输入框不是该子进程 stdin。\n\n")
-	if len(config.GlobalConfig.Targets) > 0 {
+	if len(config.CurrentConfig().Targets) > 0 {
 		b.WriteString("当前已配置 Fleet 目标，请改用会读取配置密码/私钥的内置工具:\n")
 		b.WriteString(`{"action":"tool","tool_name":"fleet_exec","tool_args":{"selector":"target-01","command":"echo SSH_OK","concurrency":"1"}}` + "\n")
 		b.WriteString(`{"action":"tool","tool_name":"fleet_file","tool_args":{"selector":"target-01","action":"download","remote_path":"/tmp/flag.txt","local_path":"~/.deepsentry/workspace/flag.txt"}}` + "\n\n")
 		b.WriteString("可用目标:\n")
-		for _, t := range config.GlobalConfig.Targets {
+		for _, t := range config.CurrentConfig().Targets {
 			b.WriteString(fmt.Sprintf("- %s protocol=%s host=%s user=%s tags=%s\n", TargetDisplayName(t), t.Protocol, t.Host, t.User, strings.Join(t.Tags, ",")))
 		}
 	} else {
@@ -1414,7 +1381,7 @@ func (s *SSHExecutor) run(cmdStr string, retryOnWriteFailure bool, onLine func(s
 			if reconnectErr := reconnectSSHExecutor(s); reconnectErr != nil {
 				return "", fmt.Errorf("写入命令失败: %v；自动重连失败: %v", err, reconnectErr)
 			}
-			if next, ok := Current.(*SSHExecutor); ok && next != s {
+			if next, ok := Active().(*SSHExecutor); ok && next != s {
 				return next.run(cmdStr, false, onLine, stop)
 			}
 			return "", fmt.Errorf("写入命令失败: %v；已尝试自动重连但未获得新的 SSH 执行器", err)
@@ -1499,13 +1466,22 @@ func reconnectSSHExecutor(s *SSHExecutor) error {
 	if err != nil {
 		return err
 	}
+	next, err := NewConfigured(cfg, nil)
+	if err != nil {
+		return err
+	}
+	currentMu.Lock()
+	if Current != s {
+		currentMu.Unlock()
+		next.Close()
+		return fmt.Errorf("连接已经切换，旧 SSH 会话不再自动重连或重放命令")
+	}
+	Current = next
+	currentMu.Unlock()
 	if s != nil {
 		s.Close()
 	}
-	if Current == s {
-		Current = nil
-	}
-	return Init(cfg)
+	return nil
 }
 
 func sshReconnectConfig(s *SSHExecutor) (config.Config, error) {
@@ -1515,7 +1491,7 @@ func sshReconnectConfig(s *SSHExecutor) (config.Config, error) {
 	cfg := *s.connectionConfig
 	// Proxy changes apply to future connections, but saving a new target must
 	// never redirect a retry of a command intended for the old target.
-	cfg.ControllerProxy = config.GlobalConfig.ControllerProxy
+	cfg.ControllerProxy = config.CurrentConfig().ControllerProxy
 	cfg.TargetProtocol = "ssh"
 	return cfg, nil
 }

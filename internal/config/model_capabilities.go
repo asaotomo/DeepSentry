@@ -14,6 +14,9 @@ import (
 // as exact; inferred/provider/safe defaults deliberately use ≈ to avoid
 // presenting an assumption as the model vendor's confirmed capability.
 func (c Config) ModelDisplayInfo() string {
+	if len(c.Models) > 0 {
+		c = c.ConfigForModel(c.EffectiveModels()[0])
+	}
 	capabilities := c.EffectiveModelCapabilities()
 	provider := strings.TrimSpace(c.Provider)
 	if provider == "" {
@@ -38,6 +41,8 @@ func (c Config) ModelDisplayInfo() string {
 		source = "厂商预设"
 	case "model-catalog":
 		source = "官方模型目录"
+	case "live-catalog":
+		source = "实时模型目录"
 	}
 	return fmt.Sprintf("%s / %s · ctx%s%s[%s]", provider, model, operator, formatModelTokenCapacity(capabilities.ContextWindowTokens), source)
 }
@@ -66,6 +71,8 @@ type ModelCapabilities struct {
 	Local                bool
 	ParameterBillions    float64
 	ContextWindowTokens  int
+	MaxInputTokens       int
+	MaxOutputTokens      int
 	ContextUtilization   float64
 	ReservedOutputTokens int
 	PromptProfile        string
@@ -79,19 +86,32 @@ type ModelCapabilities struct {
 }
 
 func (c Config) EffectiveModelCapabilities() ModelCapabilities {
+	if len(c.Models) > 0 {
+		c = c.ConfigForModel(c.EffectiveModels()[0])
+	}
 	local := c.IsLocalModelEndpoint()
 	parameterB := c.ModelParameterB
 	if parameterB <= 0 {
 		parameterB = inferParameterBillions(c.ModelName)
 	}
-	window, source := c.ContextWindowTokens, "config"
-	if c.LocalContextDiscovered && window > 0 {
-		source = "local-runtime"
+	preset, hasPreset := FindModelPreset(c.Provider, c.ModelName)
+	live := c.currentModelCatalog()
+	maxInput, maxOutput := preset.MaxInputTokens, preset.MaxOutputTokens
+	if live != nil {
+		if live.maxInput > 0 {
+			maxInput = live.maxInput
+		}
+		if live.maxOutput > 0 {
+			maxOutput = live.maxOutput
+		}
 	}
+	window, source := c.ContextWindowTokens, "config"
 	if window <= 0 {
-		if info, ok := LookupDeepSeekModel(c.Provider, c.ModelName); ok && c.IsDeepSeek() && info.ContextWindowTokens > 0 {
+		if live != nil && live.context > 0 {
+			window, source = live.context, live.source
+		} else if info, ok := LookupDeepSeekModel(c.Provider, c.ModelName); ok && c.IsDeepSeek() && info.ContextWindowTokens > 0 {
 			window, source = info.ContextWindowTokens, "model-catalog"
-		} else if preset, ok := FindModelPreset(c.Provider, c.ModelName); ok && preset.ContextWindowTokens > 0 {
+		} else if hasPreset && preset.ContextWindowTokens > 0 {
 			window, source = preset.ContextWindowTokens, "model-catalog"
 		} else if hinted := inferContextWindow(c.ModelName); hinted > 0 {
 			window, source = hinted, "model-name"
@@ -146,6 +166,9 @@ func (c Config) EffectiveModelCapabilities() ModelCapabilities {
 		}
 	}
 	reserved = clampInt(reserved, 512, maxInt(1_024, window/4))
+	if maxOutput > 0 {
+		reserved = minInt(reserved, maxOutput)
+	}
 
 	toolLimit := c.NativeToolLimit
 	keepRecent := 24
@@ -175,6 +198,8 @@ func (c Config) EffectiveModelCapabilities() ModelCapabilities {
 		Local:                local,
 		ParameterBillions:    parameterB,
 		ContextWindowTokens:  window,
+		MaxInputTokens:       maxInput,
+		MaxOutputTokens:      maxOutput,
 		ContextUtilization:   utilization,
 		ReservedOutputTokens: reserved,
 		PromptProfile:        profile,
@@ -194,6 +219,9 @@ func (c Config) effectiveVisionCapability() (bool, string) {
 		return true, "config"
 	case "disabled", "disable", "false", "off":
 		return false, "config"
+	}
+	if live := c.currentModelCatalog(); live != nil && live.vision != "auto" {
+		return live.vision == "enabled", live.source
 	}
 	model := strings.ToLower(strings.TrimSpace(c.ModelName))
 	if c.IsDeepSeek() {
@@ -221,7 +249,11 @@ func (c Config) effectiveVisionCapability() (bool, string) {
 
 func (m ModelCapabilities) HistoryBudgetTokens(systemPromptTokens int) int {
 	target := int(float64(m.ContextWindowTokens) * m.ContextUtilization)
-	budget := target - m.ReservedOutputTokens - maxInt(0, systemPromptTokens)
+	budget := target - m.ReservedOutputTokens
+	if m.MaxInputTokens > 0 {
+		budget = minInt(budget, m.MaxInputTokens)
+	}
+	budget -= maxInt(0, systemPromptTokens)
 	return maxInt(1_024, budget)
 }
 

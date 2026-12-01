@@ -4,13 +4,18 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/rivo/uniseg"
 )
 
 // PlainTextMode reports whether terminal-facing text should avoid emoji,
 // box drawing and other ambiguous-width symbols.
 func PlainTextMode() bool {
+	if envTruthy("DEEPSENTRY_NO_VT") {
+		return true
+	}
 	if envTruthy("DEEPSENTRY_FANCY") || envTruthy("DEEPSENTRY_EMOJI") {
 		return false
 	}
@@ -44,6 +49,9 @@ func LegacyConsole() bool {
 }
 
 func ColorEnabled() bool {
+	if envTruthy("DEEPSENTRY_NO_VT") {
+		return false
+	}
 	if envTruthy("DEEPSENTRY_COLOR") || envTruthy("CLICOLOR_FORCE") {
 		return true
 	}
@@ -206,14 +214,54 @@ func TerminalText(s string) string {
 	// also mis-measures every other emoji, so collapse those before wrapping.
 	if LegacyConsole() {
 		replaced = CollapseLegacyEmoji(replaced)
+	} else {
+		replaced = plainKeycapNumbers(replaced)
 	}
 	return replaced
+}
+
+// KeycapNumber recognizes one complete digit keycap, including the variant
+// without VS-16. Ordinary digits and other combining text are not markers.
+func KeycapNumber(cluster string) (string, bool) {
+	if cluster == "🔟" {
+		return "10", true
+	}
+	runes := []rune(cluster)
+	if len(runes) < 2 || len(runes) > 3 || runes[0] < '0' || runes[0] > '9' || runes[len(runes)-1] != '\u20e3' {
+		return "", false
+	}
+	if len(runes) == 3 && runes[1] != '\ufe0f' {
+		return "", false
+	}
+	return string(runes[0]), true
+}
+
+func plainKeycapNumbers(s string) string {
+	if !strings.ContainsRune(s, '\u20e3') && !strings.Contains(s, "🔟") {
+		return s
+	}
+	var b strings.Builder
+	g := uniseg.NewGraphemes(s)
+	for g.Next() {
+		if number, ok := KeycapNumber(g.Str()); ok {
+			b.WriteString(number + ".")
+			_, to := g.Positions()
+			next, _, _, _ := uniseg.FirstGraphemeClusterInString(s[to:], -1)
+			if next != "" && !strings.ContainsFunc(next, unicode.IsSpace) {
+				b.WriteByte(' ')
+			}
+		} else {
+			b.WriteString(g.Str())
+		}
+	}
+	return b.String()
 }
 
 // CollapseLegacyEmoji turns emoji the legacy console cannot draw into one
 // ASCII cell. A missing glyph is often wider or narrower than the width used
 // to wrap the line, which shifts the following text and splits the last word.
 func CollapseLegacyEmoji(s string) string {
+	s = plainKeycapNumbers(s)
 	var b strings.Builder
 	b.Grow(len(s))
 	marked := false

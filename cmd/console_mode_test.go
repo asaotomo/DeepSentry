@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestWindowsConsoleInputModeDropsMouseReports(t *testing.T) {
 	in := uint32(consoleEnableProcessedInput |
@@ -35,5 +38,23 @@ func TestWindowsSurveyInputModeKeepsArrowKeys(t *testing.T) {
 	}
 	if got&consoleEnableProcessedInput == 0 || got&consoleEnableExtendedFlags == 0 {
 		t.Fatalf("keyboard processing was cleared: %#x", got)
+	}
+}
+
+func TestOldConsoleStillDisablesQuickEditWhenVTInputIsUnsupported(t *testing.T) {
+	var calls []uint32
+	err := configureWindowsConsoleInput(consoleEnableQuickEditMode|consoleEnableMouseInput|consoleEnableWindowInput, func(mode uint32) error {
+		calls = append(calls, mode)
+		if mode&consoleEnableVTInput != 0 {
+			return errors.New("VT input unsupported")
+		}
+		return nil
+	})
+	if err != nil || len(calls) != 2 {
+		t.Fatalf("console fallback failed: calls=%d err=%v", len(calls), err)
+	}
+	last := calls[1]
+	if last&(consoleEnableQuickEditMode|consoleEnableMouseInput|consoleEnableWindowInput|consoleEnableVTInput) != 0 || last&consoleEnableExtendedFlags == 0 {
+		t.Fatal("fallback left the console frozen or leaking mouse records")
 	}
 }

@@ -3,7 +3,11 @@ package builtin
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -80,6 +84,34 @@ func TestReadGzipRoundTrip(t *testing.T) {
 	}
 	if strings.Contains(out, "line1") {
 		t.Fatal("pattern filter should exclude line1")
+	}
+}
+
+func TestReadLogBzip2(t *testing.T) {
+	raw, err := hex.DecodeString("425a68393141592653597d8cf4f6000002d180001040003244d40020003100d34d03406869d20aa1651ce50878bb9229c28483ec67a7b0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, mode, err := decompressLog(raw)
+	if err != nil || !strings.Contains(string(data), "beta error") || !strings.Contains(mode, "bzip2") {
+		t.Fatalf("bzip2 decode %s %v %q", mode, err, data)
+	}
+}
+
+func TestFileHashStreams(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.bin")
+	payload := bytes.Repeat([]byte("a"), 11<<20)
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := FileHash(Runtime{}, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(payload)
+	if !strings.Contains(out, hex.EncodeToString(sum[:])) {
+		t.Fatalf("hash mismatch: %s", out)
 	}
 }
 

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,39 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestConnectDiscoversOnlyAdvertisedCapabilities(t *testing.T) {
+	CloseAll()
+	t.Cleanup(CloseAll)
+
+	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "resource-directory", Version: "1"}, nil)
+	server.AddResource(&sdkmcp.Resource{Name: "guide", URI: "docs://guide", MIMEType: "text/plain"}, nil)
+	var unexpectedRequests atomic.Int32
+	server.AddReceivingMiddleware(func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+		return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+			switch method {
+			case "tools/list", "prompts/list":
+				unexpectedRequests.Add(1)
+				return nil, fmt.Errorf("method not advertised: %s", method)
+			}
+			return next(ctx, method, req)
+		}
+	})
+	handler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return server }, nil)
+	httpServer := httptest.NewServer(handler)
+	defer httpServer.Close()
+	defer Disconnect("documents")
+
+	if err := Connect(ServerConfig{Name: "documents", Type: "streamable_http", URL: httpServer.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if got := unexpectedRequests.Load(); got != 0 {
+		t.Fatalf("sent %d requests for capabilities the server did not advertise", got)
+	}
+	if got := ListResources("documents"); len(got) != 1 || got[0].URI != "docs://guide" {
+		t.Fatalf("unexpected resources: %#v", got)
+	}
+}
 
 func TestReconnectReplacesDisconnectedSessionWithoutReplayingTools(t *testing.T) {
 	CloseAll()
@@ -40,6 +74,9 @@ func TestReconnectReplacesDisconnectedSessionWithoutReplayingTools(t *testing.T)
 	sdkConnections.RUnlock()
 	if first == nil {
 		t.Fatal("initial MCP session was not recorded")
+	}
+	if got := FormatServerStatus(); !strings.Contains(got, "server=reconnect-test · version=1") || !strings.Contains(got, "protocol=") {
+		t.Fatalf("status did not show the negotiated implementation: %s", got)
 	}
 	first.mu.Lock()
 	first.status.State = "disconnected"

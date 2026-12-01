@@ -66,7 +66,7 @@ func main() {
 	if err := executor.Init(config.GlobalConfig); err != nil {
 		panic(err)
 	}
-	defer executor.Current.Close()
+	defer executor.Active().Close()
 	// Do not send the developer's unrelated personal memories to a test model.
 	// Both releases use the identical production stack with these two stores off.
 	agent, err := harness.NewDeepAgent(harness.Config{WorkspaceDir: filepath.Join(*root, "workspace"), SkillsDisabled: true, UseNativeTools: true},

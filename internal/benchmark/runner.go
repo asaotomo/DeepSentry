@@ -31,8 +31,8 @@ func RunSuiteWithProgress(cfgPath string, skipLLM bool, skipRemote bool, onProgr
 		if err := executor.Init(config.GlobalConfig); err != nil {
 			fmt.Fprintf(os.Stderr, "%sSSH 不可用，跳过远程场景: %v\n", ui.Prefix("⚠️", "[WARN]"), err)
 		} else {
-			remoteAvailable = executor.Current != nil && executor.Current.IsRemote()
-			defer executor.Current.Close()
+			remoteAvailable = executor.Active() != nil && executor.Active().IsRemote()
+			defer executor.Active().Close()
 		}
 	}
 

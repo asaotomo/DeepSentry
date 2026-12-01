@@ -67,6 +67,39 @@ func TestImageSlashCommandAddsValidatedDraftChip(t *testing.T) {
 	}
 }
 
+func TestMediaSlashKeepsAttachedImagesOutOfAgentTasks(t *testing.T) {
+	m := NewAgentModel(nil, "deepseek-v4-flash", "local", 30, true, false, StartupInfo{})
+	image, err := analyzer.PrepareImageAttachment(writeTUIImageFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.draftImages = []analyzer.ImageAttachment{image}
+	m.input.SetValue("/media")
+	next, cmd := m.Update(filteredInputKey(tea.KeyMsg{Type: tea.KeyEnter}))
+	m = next.(AgentModel)
+	if cmd == nil || m.operatorWorkCancel == nil || len(m.inputHistory) != 0 || len(m.draftImages) != 0 || m.running {
+		t.Fatal("the attached image did not stay in the operator request")
+	}
+	m.operatorWorkCancel()
+	m.operatorWorkCancel = nil
+	m.running = true
+	m.draftImages = []analyzer.ImageAttachment{image}
+	m.input.SetValue("/media 读取截图")
+	next, cmd = m.Update(filteredInputKey(tea.KeyMsg{Type: tea.KeyEnter}))
+	m = next.(AgentModel)
+	if cmd != nil || m.operatorWorkCancel != nil || len(m.draftImages) != 1 || len(m.inputHistory) != 0 || len(m.lines) == 0 || !strings.Contains(m.lines[len(m.lines)-1].content, "请完成或停止当前任务") {
+		t.Fatal("the media draft should stay available while a task is running")
+	}
+	m.running = false
+	m.input.Reset()
+	m.acceptPaste("/media " + strings.Repeat("附加图片说明。\n", largePasteMaxLines+1))
+	next, cmd = m.Update(filteredInputKey(tea.KeyMsg{Type: tea.KeyEnter}))
+	m = next.(AgentModel)
+	if cmd != nil || m.operatorWorkCancel != nil || len(m.draftImages) != 1 || !strings.Contains(m.lines[len(m.lines)-1].content, "请先输入 /media") {
+		t.Fatalf("pasted block should stay inert: command=%v images=%d result=%q", cmd != nil, len(m.draftImages), m.lines[len(m.lines)-1].content)
+	}
+}
+
 func TestImageSlashCommandRejectsNonImageFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "not-image.png")
 	if err := os.WriteFile(path, []byte("not an image"), 0o600); err != nil {
@@ -438,6 +471,23 @@ func TestSlashCommandRestoresViewportAfterSuggestionMenu(t *testing.T) {
 	}
 	if m.viewport.Height <= withMenu {
 		t.Fatalf("viewport height remained reserved for closed suggestions: before=%d after=%d", withMenu, m.viewport.Height)
+	}
+}
+
+func TestConfigSlashShowsTheActiveStepPolicy(t *testing.T) {
+	for _, mode := range []struct {
+		adaptive bool
+		want     string
+	}{
+		{true, "自适应 · 按任务进展调整"},
+		{false, "最多 37 步/任务"},
+	} {
+		m := NewAgentModel(nil, "model", "local", 37, true, false, StartupInfo{AdaptiveSteps: mode.adaptive})
+		m.applyEvent(harness.UIEvent{Kind: harness.EventStepStart, Step: 1, MaxSteps: 60})
+		m.handleSlashCommand("/config")
+		if len(m.lines) != 3 || m.lines[1].raw != "/config" || !strings.Contains(m.lines[2].content, "步数 · "+mode.want) {
+			t.Fatalf("adaptive=%t lines=%+v", mode.adaptive, m.lines)
+		}
 	}
 }
 
@@ -1814,18 +1864,9 @@ func TestSplitSlashCommandKeepsArgument(t *testing.T) {
 
 func TestSlashCommandNamesIncludeNewAndCost(t *testing.T) {
 	names := slashCommandNames()
-	for _, want := range []string{"/new", "/restart", "/cost", "/tsecbench", "/sudo", "/mcp", "/skill", "/schedule", "/exit", "/quit"} {
+	for _, want := range []string{"/new", "/restart", "/cost", "/sudo", "/mcp", "/skill", "/schedule", "/exit", "/quit"} {
 		if !strings.Contains(names, want) {
 			t.Fatalf("slash commands missing %s: %s", want, names)
-		}
-	}
-}
-
-func TestTSecBenchModePrompt(t *testing.T) {
-	prompt := tsecbenchModePrompt("先跑 easy")
-	for _, want := range []string{"TSecBench", "tsecbench", "benchmark_base_url", "benchmark_token", "不要明文输出", "先跑 easy"} {
-		if !strings.Contains(prompt, want) {
-			t.Fatalf("tsecbench prompt missing %q: %s", want, prompt)
 		}
 	}
 }
@@ -2103,7 +2144,7 @@ func assertFocusedInputFooterVisible(t *testing.T, m AgentModel) {
 	lines := strings.Split(view, "\n")
 	footerStart := max(0, len(lines)-5)
 	footer := strings.Join(lines[footerStart:], "\n")
-	if !strings.Contains(footer, "描述安全任务，Enter 开始") {
+	if !strings.Contains(footer, "直接描述任务或想改的设置，Enter 发送") {
 		t.Fatalf("focused input footer is missing from the bottom of the view:\n%s", footer)
 	}
 }

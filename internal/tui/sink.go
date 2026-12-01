@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"ai-edr/internal/harness"
+	"ai-edr/internal/modelservice"
 )
 
 // ChannelSink 将 harness 事件转发到 TUI（线程安全）
@@ -103,6 +104,18 @@ func (s *ChannelSink) Emit(e harness.UIEvent) {
 	}
 }
 
+func (s *ChannelSink) EmitLocalFinal(event harness.UIEvent, text string) {
+	event.Message = text
+	s.Emit(event)
+}
+
+func (s *ChannelSink) EmitLocalPrivacy(event harness.UIEvent, details []modelservice.LocalRedactionMapping) {
+	event.Kind = harness.EventPrivacy
+	event.Detail = ""
+	event.LocalPrivacyDetails = append([]modelservice.LocalRedactionMapping(nil), details...)
+	s.Emit(event)
+}
+
 func (s *ChannelSink) Events() <-chan harness.UIEvent { return s.events }
 func (s *ChannelSink) Done() <-chan struct{}          { return s.done }
 
@@ -194,6 +207,8 @@ func executionTargetLabel(name, proto, host string) string {
 	name = strings.TrimSpace(name)
 	host = strings.TrimSpace(host)
 	switch proto {
+	case "console":
+		return joinExecutionTarget("串口设备 Console", name, host)
 	case "local", "":
 		return joinExecutionTarget("控制端本机", name, host)
 	case "ssh":

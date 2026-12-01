@@ -34,8 +34,8 @@ func TestInterruptQueuesHistoryMutationUntilRunStops(t *testing.T) {
 	if len(history) != 1 {
 		t.Fatalf("active run history was mutated concurrently: %#v", history)
 	}
-	if c.pendingInterruptText != "改成只读排查" {
-		t.Fatalf("queued interrupt=%q", c.pendingInterruptText)
+	if len(c.pendingInterrupts) != 1 || !strings.HasSuffix(c.pendingInterrupts[0].Content, "改成只读排查") {
+		t.Fatalf("queued interrupt=%+v", c.pendingInterrupts)
 	}
 	select {
 	case <-c.stopCh:
@@ -65,11 +65,43 @@ func TestControllerPreservesImageAttachmentsForInitialAndInterruptedTurns(t *tes
 
 	c.running = true
 	c.stopCh = make(chan struct{})
-	if !c.InterruptWithAttachments("", []analyzer.ImageAttachment{attachment}) {
+	if ok, position := c.InterruptWithAttachments("", []analyzer.ImageAttachment{attachment}); !ok || position != 1 {
 		t.Fatal("image-only interrupt should be accepted")
 	}
-	if c.pendingInterruptText == "" || len(c.pendingInterruptImgs) != 1 {
-		t.Fatalf("interrupted image attachment not queued: text=%q images=%#v", c.pendingInterruptText, c.pendingInterruptImgs)
+	if len(c.pendingInterrupts) != 1 || len(c.pendingInterrupts[0].Attachments) != 1 {
+		t.Fatalf("interrupted image attachment not queued: %+v", c.pendingInterrupts)
+	}
+}
+
+func TestInterruptsCommitInOrderAndExplicitStopCancelsHandoff(t *testing.T) {
+	history := []analyzer.Message{{Role: "user", Content: "original"}}
+	c := &SessionController{cfg: SessionConfig{History: &history}, running: true, stopCh: make(chan struct{})}
+	images := []analyzer.ImageAttachment{{Path: "/tmp/first.png"}}
+	ok, first := c.InterruptWithAttachments("先保留日志", images)
+	if !ok || first != 1 || !c.InterruptWithInput("然后只检查状态") {
+		t.Fatal("consecutive inputs should be accepted")
+	}
+	images[0].Path = "/tmp/changed.png"
+	if len(history) != 1 {
+		t.Fatal("running history was modified")
+	}
+	next, applied := c.completeTurn()
+	if next == nil || applied != 2 || !c.running || len(history) != 3 || !strings.HasSuffix(history[1].Content, "先保留日志") || !strings.HasSuffix(history[2].Content, "然后只检查状态") || history[1].Attachments[0].Path != "/tmp/first.png" {
+		t.Fatalf("queued turn was not committed in order: %+v", history)
+	}
+	select {
+	case <-next:
+		t.Fatal("next turn inherited the cancelled channel")
+	default:
+	}
+	if !c.InterruptWithInput("这条随后取消") {
+		t.Fatal("handoff should keep accepting inputs")
+	}
+	if dropped := c.RequestStop(); dropped != 1 {
+		t.Fatalf("explicit stop dropped %d queued supplements", dropped)
+	}
+	if next, applied := c.completeTurn(); next != nil || applied != 0 || c.running || len(history) != 3 {
+		t.Fatal("explicit stop unexpectedly restarted pending work")
 	}
 }
 

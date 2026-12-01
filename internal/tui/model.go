@@ -19,6 +19,9 @@ import (
 	"ai-edr/internal/harness"
 	"ai-edr/internal/mcp"
 	"ai-edr/internal/memory"
+	"ai-edr/internal/modelservice"
+	"ai-edr/internal/operatorcli"
+	"ai-edr/internal/security"
 	"ai-edr/internal/skills"
 	"ai-edr/internal/ui"
 
@@ -35,18 +38,19 @@ import (
 type chatSetupResultMsg struct{ err error }
 
 type logLine struct {
-	kind        string
-	content     string
-	raw         string
-	copyCommand string
-	step        int
-	complete    bool
-	settled     bool
-	collapsed   bool
-	group       int
-	groupHead   bool
-	id          int
-	at          time.Time
+	kind           string
+	content        string
+	raw            string
+	copyCommand    string
+	step           int
+	complete       bool
+	settled        bool
+	collapsed      bool
+	group          int
+	groupHead      bool
+	id             int
+	at             time.Time
+	privacyDetails []modelservice.LocalRedactionMapping
 }
 
 type confirmState struct {
@@ -102,9 +106,12 @@ const (
 
 var slashCommands = []slashCommand{
 	{Name: "help", Description: "显示快捷键和斜杠命令"},
+	{Name: "settings", Description: "用一句话调整脱敏、终端、主模型及其能力设置"},
 	{Name: "new", Description: "开启全新任务/会话；可直接 /new 任务"},
-	{Name: "restart", Description: "等同 /new，重新开始一个会话"},
+	{Name: "restart", Description: "新建对话；连接用 /mode 热切换"},
+	{Name: "mode", Description: "热切换本地/SSH/SFTP/Telnet/FTP/Fleet/Console；/mode reload 加载已保存连接"},
 	{Name: "clear", Description: "清空当前屏幕日志"},
+	{Name: "console", Description: "Console 管理模式下重连串口；/console --list 查看端口"},
 	{Name: "status", Description: "显示运行状态、步骤和连接"},
 	{Name: "cost", Description: "显示 API 实际 token、缓存读写和调用次数"},
 	{Name: "balance", Description: "显示账户余额；/balance refresh 手动刷新（不调用模型）"},
@@ -112,14 +119,15 @@ var slashCommands = []slashCommand{
 	{Name: "thinking", Description: "DeepSeek 思考模式/强度/预算：/thinking on|off|low|high|max|budget 96k|status"},
 	{Name: "copy", Description: "复制原始命令；/copy code 复制最新报告代码块，无边框和折行"},
 	{Name: "context", Description: "显示最近请求的上下文组成与历史预算（本地估算，不调用模型）"},
-	{Name: "model", Description: "显示当前模型"},
+	{Name: "model", Description: "显示当前模型；/model list 查询主模型账号的实时目录"},
+	{Name: "media", Description: "用一句话查询模型，或处理播客、图片、网页和音频。用法 /media <需求>"},
 	{Name: "image", Description: "附加图片：/image [路径]；省略路径读取剪贴板"},
-	{Name: "compact", Description: "折叠长输出并整理上下文"},
+	{Name: "compact", Description: "折叠长输出和思考块，保留完整会话历史"},
 	{Name: "memory", Description: "Memory 管理：/memory list|clues|clear [all|target|global]"},
 	{Name: "agents", Description: "AGENTS.md 管理：/agents status|clear"},
+	{Name: "ask", Description: "可选的单轮纯问答，不执行工具；日常问题可直接输入"},
 	{Name: "sessions", Description: "列出可恢复 checkpoint"},
 	{Name: "resume", Description: "恢复 checkpoint：/resume <session_id> [补充说明]"},
-	{Name: "tsecbench", Description: "进入 TSecBench 跑分模式；可追加题目或目标说明"},
 	{Name: "config", Description: "显示连接与模型配置"},
 	{Name: "sudo", Description: "由系统安全验证/刷新本机 sudo 授权（密码不进入程序）"},
 	{Name: "connect", Description: "连接通讯工具：扫码绑定飞书/QQ/微信/企微，钉钉可手动配置；Ctrl+C 返回终端并保持后台聊天"},
@@ -144,7 +152,10 @@ type sudoTerminalRestoredMsg struct {
 }
 type uiEventMsg harness.UIEvent
 type userMsgEvent struct{ text string }
-type agentStartMsg struct{ followUp bool }
+type agentStartMsg struct {
+	followUp bool
+	applied  int
+}
 type streamRefreshMsg struct{}
 type commandOutputRefreshMsg struct{}
 type streamCollapseMsg struct{ id int }
@@ -187,46 +198,61 @@ type AgentModel struct {
 	currentTarget     string
 	maxSteps          int
 
-	lines          []logLine
-	lineID         int
-	streamIdx      int // 当前流式行索引，-1 表示无
-	streamRaw      []byte
-	streamDirty    bool
-	cmdOutputGroup int
-	activeCmdGroup int
-	streamTick     bool
-	commandTick    bool
-	running        bool
-	thinking       bool
-	currentStep    int
-	done           bool
-	awaitGoal      bool
-	sessionLive    bool
-	autoStart      bool // 带 history 启动时由 Init 触发首轮
-	autoScroll     bool
-	stopping       bool
-	inputHistory   []string
-	historyIdx     int
-	inputUndo      []inputUndoSnap
-	dropInputUndo  bool
-	lastClipPaste  time.Time
-	draftParts     []inputDraftPart
-	draftImages    []analyzer.ImageAttachment
-	slashSelected  int
-	cursorAnchor   *inputCursorAnchorState
-	footerVersion  uint64
-	frameVersion   uint64
-	inboxOffset    int64
-	inboxPrimed    bool
-	scheduleStatus string
+	lines                  []logLine
+	lineID                 int
+	streamIdx              int // 当前流式行索引，-1 表示无
+	streamRaw              []byte
+	streamDirty            bool
+	cmdOutputGroup         int
+	activeCmdGroup         int
+	streamTick             bool
+	commandTick            bool
+	running                bool
+	thinking               bool
+	currentStep            int
+	done                   bool
+	awaitGoal              bool
+	sessionLive            bool
+	autoStart              bool // 带 history 启动时由 Init 触发首轮
+	autoScroll             bool
+	stopping               bool
+	inputHistory           []string
+	historyIdx             int
+	inputUndo              []inputUndoSnap
+	dropInputUndo          bool
+	lastClipPaste          time.Time
+	draftParts             []inputDraftPart
+	draftImages            []analyzer.ImageAttachment
+	slashSelected          int
+	cursorAnchor           *inputCursorAnchorState
+	footerVersion          uint64
+	frameVersion           uint64
+	inboxOffset            int64
+	inboxPrimed            bool
+	scheduleStatus         string
+	settingsID             uint64
+	settingsCancel         context.CancelFunc
+	settingsRequest        string
+	settingsAttempts       int
+	modeID                 uint64
+	modeCancel             context.CancelFunc
+	activeConnectionCancel context.CancelFunc
+	pendingMode            *modeRequest
+	operatorCatalog        *config.Config
+	operatorWorkID         uint64
+	operatorWorkCancel     context.CancelFunc
+	operatorWorkLabel      string
+	modelCatalogBusy       bool
 
-	pendingConfirm *confirmState
-	pendingAsk     *askState
-	quitting       bool
-	chatOwner      *chat.Owner
-	startupInfo    StartupInfo
-	bannerCache    string
-	bannerCacheW   int
+	pendingConfirm    *confirmState
+	pendingAsk        *askState
+	consoleAuth       *consoleAuthState
+	consoleConnecting bool
+	quitting          bool
+	chatOwner         *chat.Owner
+	startupInfo       StartupInfo
+	bannerCache       string
+	bannerCacheW      int
 
 	viewportPlain string
 	selecting     bool
@@ -305,6 +331,9 @@ func NewAgentModel(ctrl *SessionController, title, status string, maxSteps int, 
 	}
 
 	vp := viewport.New(80, 18)
+	if startup.MaxSteps <= 0 {
+		startup.MaxSteps = maxSteps
+	}
 	if strings.TrimSpace(startup.Tip) == "" {
 		startup.Tip = randomUsageTip()
 	}
@@ -385,11 +414,49 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case filteredInputKey:
 		msg = tea.KeyMsg(event)
 	}
+	if handled, cmd := m.updateConsoleAuthentication(msg); handled {
+		return m, cmd
+	}
 
 	switch msg := msg.(type) {
+	case modeChoiceMsg:
+		if strings.TrimSpace(msg.choice) == "" {
+			m.appendLine("info", "已取消模式选择。", "mode cancelled")
+			m.refreshViewport()
+			return m, nil
+		}
+		return m, m.beginModeSwitch(modeRequest{argument: strings.TrimSpace(msg.choice)})
+	case modeSwitchedMsg:
+		return m, m.finishModeSwitch(msg)
+
+	case consoleAuthRequestMsg:
+		return m, m.startConsoleAuthentication(msg)
+	case consoleAuthCancelledMsg:
+		return m, nil
+	case modeRecoveryMsg:
+		m.consoleConnecting = false
+		if msg.err != nil {
+			m.appendLine("error", "串口恢复未完成，请重新连接："+security.RedactSensitiveText(msg.err.Error()), "mode recovery failed")
+		} else {
+			m.appendLine("info", "已恢复原串口连接设置。", "mode recovered")
+		}
+		m.refreshViewport()
+		return m, nil
+	case operatorSettingsMsg:
+		cmd := m.applyOperatorSetting(msg)
+		return m, cmd
+	case operatorWorkMsg:
+		m.finishOperatorWork(msg)
+		return m, nil
+	case modelCatalogResult:
+		m.finishModelCatalog(msg)
+		return m, nil
 	case balancePulseMsg:
 		if m.quitting {
 			return m, nil
+		}
+		if m.startupInfo.PrivacySummary != "" && m.refreshOperatorStatus() {
+			m.refreshViewport()
 		}
 		cmd := m.refreshBalance(time.Time(msg), false)
 		return m, tea.Batch(balancePulseCmd(5*time.Second), cmd)
@@ -681,14 +748,28 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sessionLive = true
 		m.pendingConfirm = nil
 		m.pendingAsk = nil
-		m.input.SetValue("")
-		m.draftParts = nil
-		m.draftImages = nil
+		// Submission already consumes its draft. A lifecycle notification must
+		// preserve anything the user typed or attached while the task ran.
 		m.input.Width = ChromeContentWidth(m.width) - 2
 		m.input.Focus()
 		m.recalcLayout()
 		m.refreshViewport()
 		m.scheduleInputCursorAnchor()
+		if m.pendingMode != nil {
+			request := *m.pendingMode
+			m.pendingMode = nil
+			return m, m.beginModeSwitch(request)
+		}
+		if reload := config.TakeConnectionReload(); reload != nil {
+			decision, err := operatorcli.DecodeSettingsDecision(reload.Decision, reload.Request)
+			if err == nil {
+				m.settingsRequest, m.settingsAttempts = reload.Request, 1
+				m.settingsID++
+				setting := operatorSettingsMsg{id: m.settingsID, decision: decision, profile: m.operatorConfig()}
+				return m, m.beginModeSwitch(modeRequest{argument: "reload", settings: &setting, result: "配置操作已执行并保存。", continueTask: reload.Request})
+			}
+		}
+
 		return m, nil
 
 	case scheduleInboxMsg:
@@ -723,8 +804,9 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sessionLive = true
 		m.input.Blur()
 		cancelInputCursorAnchor()
-		m.input.SetValue("")
-		if msg.followUp {
+		if msg.applied > 0 {
+			m.appendLine("info", fmt.Sprintf("▶ 已生效：按接收顺序开始执行 %d 条补充。", msg.applied), "followup")
+		} else if msg.followUp {
 			m.appendLine("info", "▶ 追问处理中…", "followup")
 		} else if !m.autoStart {
 			m.appendLine("info", "▶ 开始执行...", "start")
@@ -788,6 +870,46 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		key := msg.String()
+		if key == "esc" && m.pendingMode != nil {
+			m.pendingMode = nil
+			m.appendLine("info", "已取消待执行的模式切换。当前任务仍按先前请求停止。", "queued mode cancelled")
+			m.refreshViewport()
+			return m, nil
+		}
+		if key == "esc" && m.modeCancel != nil {
+			m.modeCancel()
+			m.modeCancel, m.settingsCancel = nil, nil
+			m.modeID++
+			m.consoleConnecting = false
+			m.appendLine("info", "已请求取消热切换，原配置保留；串口重连将检查并恢复原设置。", "mode cancelled")
+			m.refreshViewport()
+			return m, nil
+		}
+
+		if key == "esc" && m.operatorWorkCancel != nil && !m.running && m.pendingAsk == nil && m.pendingConfirm == nil {
+			m.operatorWorkCancel()
+			m.finishOperatorWork(operatorWorkMsg{id: m.operatorWorkID, result: "已取消" + m.operatorWorkLabel + "。"})
+			return m, nil
+		}
+		if key == "esc" && m.settingsCancel != nil && !m.running && m.pendingAsk == nil && m.pendingConfirm == nil {
+			m.cancelOperatorSetting()
+			return m, nil
+		}
+		if isSubmitKey(msg) && m.pendingConfirm == nil && m.pendingAsk == nil {
+			text := strings.TrimSpace(m.currentInputValue())
+			if strings.HasPrefix(text, "/") {
+				command, arg := splitSlashCommand(text)
+				if command == "model" && strings.EqualFold(arg, "list") {
+					cmd := m.handleSlashCommand(text)
+					return m, cmd
+				}
+				switch command {
+				case "settings", "console", "media", "ask", "mode":
+					cmd := m.handleSlashCommand(text)
+					return m, cmd
+				}
+			}
+		}
 
 		if m.pendingConfirm != nil {
 			switch {
@@ -901,8 +1023,11 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if m.running && !m.stopping && m.ctrl != nil {
 				m.stopping = true
-				m.ctrl.RequestStop()
-				m.appendLine("info", "正在停止当前任务，会在当前 LLM/命令返回后保存 checkpoint。再次 Ctrl+C 强制退出。", "stopping")
+				notice := "正在停止当前任务，会在当前 LLM/命令返回后保存 checkpoint。再次 Ctrl+C 强制退出。"
+				if dropped := m.ctrl.RequestStop(); dropped > 0 {
+					notice += fmt.Sprintf(" %d 条尚未生效的补充已取消。", dropped)
+				}
+				m.appendLine("info", notice, "stopping")
 				m.refreshViewport()
 				return m, nil
 			}
@@ -915,8 +1040,11 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if key == "esc" {
 			if m.running && !m.stopping && m.ctrl != nil {
 				m.stopping = true
-				m.ctrl.RequestStop()
-				m.appendLine("info", "正在停止当前任务，会在当前 LLM/命令返回后保存 checkpoint。", "stopping")
+				notice := "正在停止当前任务，会在当前 LLM/命令返回后保存 checkpoint。"
+				if dropped := m.ctrl.RequestStop(); dropped > 0 {
+					notice += fmt.Sprintf(" %d 条尚未生效的补充已取消。", dropped)
+				}
+				m.appendLine("info", notice, "stopping")
 				m.refreshViewport()
 				return m, nil
 			}
@@ -1096,6 +1224,11 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.scheduleInputCursorAnchor()
 					return finish(nil)
 				}
+				m.input.Blur()
+				cancelInputCursorAnchor()
+				m.recalcLayout()
+				m.refreshViewport()
+				return finish(nil)
 			case "pgup":
 				m.autoScroll = false
 				m.viewport.ViewUp()
@@ -1164,6 +1297,7 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "e":
 			oldOffset := m.viewport.YOffset
+			wasAtBottom := m.viewport.AtBottom()
 			_, collapsed := m.toggleAllCollapsible()
 			// Expansion is a reading action. Keeping the live-tail lock would
 			// jump straight to </html> and make the preceding paste look lost.
@@ -1172,7 +1306,9 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.refreshViewport()
 			if !collapsed {
-				m.viewport.SetYOffset(oldOffset)
+				if !wasAtBottom || !m.focusExpandedPrivacyDetails() {
+					m.viewport.SetYOffset(oldOffset)
+				}
 			}
 			return m, nil
 		case "up", "k", "pgup":
@@ -1267,7 +1403,8 @@ func (m *AgentModel) tryInterruptSubmit() tea.Cmd {
 	if text == "" {
 		text = "请分析所附图片，并结合当前任务继续。"
 	}
-	if !m.ctrl.InterruptWithAttachments(text, images) {
+	ok, position := m.ctrl.InterruptWithAttachments(text, images)
+	if !ok {
 		return nil
 	}
 	if runewidth.StringWidth(text) <= 4000 {
@@ -1279,7 +1416,7 @@ func (m *AgentModel) tryInterruptSubmit() tea.Cmd {
 	cancelInputCursorAnchor()
 	m.returnToLiveTail()
 	m.appendSubmittedUserLine(text, pasted, draftSummary, images)
-	m.appendLine("info", "↳ 已注入新指令，当前轮停止后会按最新目标继续。", text)
+	m.appendLine("info", fmt.Sprintf("↳ 已接收第 %d 条补充。当前步骤结束后按接收顺序生效；主动停止会取消尚未生效的补充。", position), text)
 	m.recalcLayout()
 	m.refreshViewport()
 	m.scheduleInputCursorAnchor()
@@ -1417,21 +1554,39 @@ func (m *AgentModel) acceptSlashSuggestion() bool {
 
 func (m *AgentModel) trySubmit() tea.Cmd {
 	pasted := m.hasPasteBlocks()
+	text := strings.TrimSpace(m.currentInputValue())
+	if text == "" && len(m.draftImages) == 0 {
+		return nil
+	}
+	if !pasted && strings.HasPrefix(text, "/") {
+		cmd, _ := splitSlashCommand(text)
+		if len(m.draftImages) == 0 || cmd == "image" {
+			return m.handleSlashCommand(text)
+		}
+	}
+	if m.settingsCancel != nil || m.operatorWorkCancel != nil {
+		m.appendLine("info", "当前请求仍在处理，输入已保留。", "pending input")
+		m.returnToLiveTail()
+		m.recalcLayout()
+		m.refreshViewport()
+		return nil
+	}
+	return m.submitAgentInput()
+}
+
+func (m *AgentModel) submitAgentInput() tea.Cmd {
+	if m.consoleConnecting {
+		m.appendLine("info", "正在连接串口，请等待连接或认证完成。", "console")
+		m.refreshViewport()
+		return nil
+	}
+	pasted := m.hasPasteBlocks()
 	draftSummary := m.submittedDraftSummary()
 	savedParts := append([]inputDraftPart(nil), m.draftParts...)
 	savedImages := append([]analyzer.ImageAttachment(nil), m.draftImages...)
 	savedInput := m.input.Value()
 	savedCursor := m.input.Position()
 	text := strings.TrimSpace(m.currentInputValue())
-	if text == "" && len(savedImages) == 0 {
-		return nil
-	}
-	if !pasted && strings.HasPrefix(text, "/") {
-		cmd, _ := splitSlashCommand(text)
-		if len(savedImages) == 0 || cmd == "image" {
-			return m.handleSlashCommand(text)
-		}
-	}
 	if text == "" {
 		text = "请分析所附图片，并结合当前任务继续。"
 	}
@@ -1538,8 +1693,56 @@ func (m *AgentModel) recallInputHistory(delta int) {
 }
 
 func (m *AgentModel) handleSlashCommand(text string) tea.Cmd {
-	m.dropInputUndo = true
 	cmd, arg := splitSlashCommand(text)
+	if m.hasPasteBlocks() {
+		prefix := m.draftParts[0]
+		typed, _ := splitSlashCommand(strings.TrimSpace(prefix.text))
+		if prefix.pasted || !strings.HasPrefix(strings.TrimSpace(prefix.text), "/") || typed != cmd {
+			m.appendLine("info", "请先输入 /"+cmd+"，再粘贴要处理的内容。", "slash input")
+			m.refreshViewport()
+			return nil
+		}
+	}
+
+	// Record every consumed slash submission in the local transcript. Insert
+	// before its immediate output, including commands that clear/reset the view.
+	beforeID := m.lineID
+	defer func() {
+		if strings.TrimSpace(m.currentInputValue()) != "" {
+			return
+		}
+		m.appendSubmittedUserLine(text, false, "", nil)
+		last := len(m.lines) - 1
+		index := last
+		for i, line := range m.lines[:last] {
+			if line.id > beforeID {
+				index = i
+				break
+			}
+		}
+		if cmd == "clear" || cmd == "new" || cmd == "restart" {
+			index = 0
+		}
+		line := m.lines[last]
+		copy(m.lines[index+1:], m.lines[index:last])
+		m.lines[index] = line
+		m.recalcLayout()
+		m.refreshViewport()
+	}()
+	if cmd == "model" && strings.EqualFold(arg, "list") {
+		return m.requestModelCatalog()
+	}
+	switch cmd {
+	case "mode":
+		return m.requestMode(arg)
+	case "settings":
+		return m.requestOperatorSetting(arg)
+	case "console":
+		return m.requestConsole(arg)
+	case "media", "ask":
+		return m.requestOperatorWork(cmd, arg)
+	}
+	m.dropInputUndo = true
 	if cmd == "image" {
 		m.draftParts = nil
 		m.input.SetValue("")
@@ -1566,9 +1769,14 @@ func (m *AgentModel) handleSlashCommand(text string) tea.Cmd {
 		m.clearView()
 		return nil
 	case cmd == "" || cmd == "help":
-		m.appendLine("info", "浏览: ↑↓/jk 逐行 · PgUp/PgDn 翻页 · g/Home 顶部 · G 底部 · e 全部展开/折叠\n可用命令: "+slashCommandNames(), "help")
+		m.appendLine("info", "浏览: ↑↓/jk 逐行 · PgUp/PgDn 翻页 · g/Home 顶部 · G 底部 · e 全部展开/折叠\n设置: 直接描述要查询或调整的设置，也可用 /settings\n可用命令: "+slashCommandNames(), "help")
 	case cmd == "new" || cmd == "restart":
-		return m.startNewSession(arg)
+		newSession := m.startNewSession(arg)
+		if cmd == "restart" {
+			m.appendLine("info", "/restart 只新建对话。要应用已保存的连接或模型设置，请退出程序后重新启动。", "restart scope")
+			m.refreshViewport()
+		}
+		return newSession
 	case cmd == "status":
 		target := m.statusContextText()
 		m.appendLine("info", fmt.Sprintf("状态: running=%v step=%d/%d target=%s connection=%s · %s", m.running, m.currentStep, m.maxSteps, target, m.statusLine, m.sessionStatsText(false)), "status")
@@ -1629,10 +1837,9 @@ func (m *AgentModel) handleSlashCommand(text string) tea.Cmd {
 		m.appendLine("result", strings.TrimSpace(b.String()), b.String())
 	case cmd == "resume":
 		return m.resumeSessionSlash(arg)
-	case cmd == "tsecbench":
-		return m.startTSecBenchMode(arg)
 	case cmd == "config":
-		m.appendLine("info", fmt.Sprintf("连接: %s · 模型: %s · 最大步数: %d", m.statusLine, m.title, m.maxSteps), text)
+		steps := stepBudgetSummary(m.startupInfo.MaxSteps, m.startupInfo.AdaptiveSteps)
+		m.appendLine("info", fmt.Sprintf("连接 · %s | 模型 · %s | 步数 · %s", m.statusLine, m.title, steps), text)
 	case cmd == "sudo":
 		m.appendLine("info", "即将由系统 sudo 验证本机管理员权限；输入内容不会进入 DeepSentry。", "manual sudo validation")
 		m.refreshViewport()
@@ -1700,28 +1907,6 @@ func restoreTerminalAfterSudoCmd(respCh chan bool, ok bool) tea.Cmd {
 		tea.ClearScreen,
 		func() tea.Msg { return sudoTerminalRestoredMsg{respCh: respCh, ok: ok} },
 	)
-}
-
-func (m *AgentModel) startTSecBenchMode(arg string) tea.Cmd {
-	arg = strings.TrimSpace(arg)
-	if strings.TrimSpace(config.GlobalConfig.BenchmarkBaseURL) == "" || strings.TrimSpace(config.GlobalConfig.BenchmarkToken) == "" {
-		m.appendLine("info", "未检测到完整 TSecBench 配置，Agent 会先引导填写 benchmark_base_url 和 benchmark_token，并通过 config_manage 保存。", "tsecbench missing config")
-	}
-	return m.startNewSession(tsecbenchModePrompt(arg))
-}
-
-func tsecbenchModePrompt(arg string) string {
-	arg = strings.TrimSpace(arg)
-	var b strings.Builder
-	b.WriteString("进入 TSecBench 跑分模式。优先使用内置工具 tsecbench，不要手写 curl。")
-	b.WriteString("先检查 benchmark_base_url/benchmark_token 配置是否存在；如果缺失，询问用户并使用 config_manage 安全写入。")
-	b.WriteString("配置存在后，先调用 tsecbench action=list/status 拉取题目和进度，再根据用户目标选择题目启动容器。")
-	b.WriteString("默认不要获取 hint，不要提交 flag，除非用户明确同意；提交后及时 close 容器释放资源。全程不要明文输出 benchmark_token。")
-	if arg != "" {
-		b.WriteString("用户补充目标：")
-		b.WriteString(arg)
-	}
-	return b.String()
 }
 
 func (m *AgentModel) handleMemorySlash(arg string) {
@@ -3134,6 +3319,12 @@ func (m *AgentModel) toggleAllCollapsible() (count int, collapsed bool) {
 		case isCollapsibleUserLine(*line):
 			count++
 			hasCollapsed = hasCollapsed || line.collapsed
+		case line.kind == "privacy" && len(line.privacyDetails) > 0:
+			count++
+			hasCollapsed = hasCollapsed || line.collapsed
+		case line.kind == "settings_result" && line.raw != "" && line.raw != line.content:
+			count++
+			hasCollapsed = hasCollapsed || line.collapsed
 		case line.kind == "result" && line.raw != "" && line.raw != line.content:
 			count++
 			hasCollapsed = hasCollapsed || line.collapsed
@@ -3161,6 +3352,10 @@ func (m *AgentModel) toggleAllCollapsible() (count int, collapsed bool) {
 		line := &m.lines[i]
 		switch {
 		case isCollapsibleUserLine(*line):
+			line.collapsed = collapsed
+		case line.kind == "privacy" && len(line.privacyDetails) > 0:
+			line.collapsed = collapsed
+		case line.kind == "settings_result" && line.raw != "" && line.raw != line.content:
 			line.collapsed = collapsed
 		case line.kind == "result" && line.raw != "" && line.raw != line.content:
 			line.collapsed = collapsed
@@ -3252,6 +3447,14 @@ func (m *AgentModel) commandOutputGroupStats(group int) (lines, chars int, first
 
 func (m *AgentModel) applyEvent(e harness.UIEvent) {
 	switch e.Kind {
+	case harness.EventPrivacy:
+		m.appendLine("privacy", e.Message, "")
+		if len(m.lines) == 0 || m.lines[len(m.lines)-1].id != m.lineID {
+			return
+		}
+		last := &m.lines[len(m.lines)-1]
+		last.privacyDetails = append([]modelservice.LocalRedactionMapping(nil), e.LocalPrivacyDetails...)
+		last.collapsed = true
 	case harness.EventStepStart:
 		m.currentStep = e.Step
 		m.maxSteps = e.MaxSteps
@@ -3717,7 +3920,7 @@ func (m *AgentModel) trimLogLines() {
 
 func preserveConversationLine(kind string) bool {
 	switch kind {
-	case "user", "ask", "success", "error", "confirm_result":
+	case "user", "ask", "success", "error", "confirm_result", "answer", "settings_result", "media_result":
 		return true
 	default:
 		return false
@@ -3999,9 +4202,23 @@ func (m *AgentModel) refreshViewport() {
 			b.WriteString(renderWrapped(style, ts+ln.content, contentW) + "\n\n")
 		case "error":
 			b.WriteString(renderWrapped(styleError, ts+"✗ "+ln.content, contentW) + "\n")
+		case "privacy":
+			b.WriteString(renderPrivacyDetails(ln, ts, contentW) + "\n\n")
 		case "success":
-			b.WriteString(renderWrapped(styleSuccess, ts+"✓ 报告", contentW) + "\n")
-			b.WriteString(renderMarkdownReport(ln.content, contentW) + "\n\n")
+			b.WriteString(renderOperatorReply(ln.content, "模型回复", ts, contentW) + "\n\n")
+		case "settings_result":
+			body := ln.content
+			if ln.raw != "" && ln.raw != ln.content {
+				if ln.collapsed {
+					body += "\n[e 展开设置详情（浏览时） · Tab 切换焦点]"
+				} else {
+					body = ln.raw + "\n[e 折叠设置详情]"
+				}
+			}
+			b.WriteString(renderOperatorReply(body, "设置结果", ts, contentW) + "\n\n")
+		case "answer", "media_result":
+			title := map[string]string{"answer": "模型回复", "settings_result": "设置结果", "media_result": "媒体结果"}[ln.kind]
+			b.WriteString(renderOperatorReply(ln.content, title, ts, contentW) + "\n\n")
 		default:
 			b.WriteString(renderWrapped(styleInfo, ts+ln.content, contentW) + "\n")
 		}
@@ -4056,6 +4273,12 @@ func (m AgentModel) renderHeader(w int) string {
 
 func (m AgentModel) headerStatsText(maxWidth int) string {
 	label := m.balanceLabel()
+	if privacy := operatorPrivacyHeader(m.startupInfo.PrivacySummary); privacy != "" {
+		if label != "" {
+			privacy += " · " + label
+		}
+		label = privacy
+	}
 	if m.ctrl == nil {
 		if maxWidth <= 0 {
 			return label
@@ -4397,6 +4620,15 @@ func (m AgentModel) slashSuggestionLineCount() int {
 }
 
 func (m AgentModel) footerHelpText() string {
+	if m.consoleAuth != nil {
+		return "Console 私有登录输入 · Enter 直接提交给设备 · Esc 取消"
+	}
+	if m.operatorWorkCancel != nil && !m.running && m.pendingAsk == nil && m.pendingConfirm == nil {
+		return "正在处理" + m.operatorWorkLabel + " · Esc 取消"
+	}
+	if m.settingsCancel != nil && !m.running && m.pendingAsk == nil && m.pendingConfirm == nil {
+		return "正在理解设置请求 · Esc 取消"
+	}
 	if m.pendingAsk != nil {
 		return "输入补充内容或选项编号 · Enter 继续 · PgUp 翻阅 · Ctrl+Home 顶部 · Ctrl+End 底部"
 	}
@@ -4414,12 +4646,15 @@ func (m AgentModel) footerHelpText() string {
 	if m.running {
 		return "Tab 输入新指令并 Enter 可中途打断 · Esc 停止 · ↑↓/jk 滚动 · g/Home 顶部 · G 底部 · e 全展/全折 · Y/N 确认"
 	}
-	return "Tab 输入 · 鼠标拖选 · Ctrl+C 复制 · /copy 原文 · ↑↓/jk 滚动 · g/Home 顶部 · G 底部 · e 全展/全折 · q 退出 · /help"
+	return "Tab 输入 · /settings 改设置 · 鼠标拖选 · Ctrl+C 复制 · /copy 原文 · ↑↓/jk 滚动 · g/Home 顶部 · G 底部 · e 全展/全折 · q 退出 · /help"
 }
 
 func (m AgentModel) inputHintText() string {
+	if m.consoleAuth != nil {
+		return "> Console 登录信息仅发送给设备 · Enter 提交 / Esc 取消"
+	}
 	if m.awaitGoal {
-		return "> 描述安全任务，Enter 开始..."
+		return "> 直接描述任务或想改的设置，Enter 发送"
 	}
 	if m.pendingAsk != nil {
 		return "> 输入补充信息或选项编号，Enter 继续..."
@@ -4439,6 +4674,11 @@ func (m AgentModel) focusedInputIsEmpty() bool {
 
 func (m AgentModel) renderInputLine() string {
 	w := ChromeContentWidth(m.width)
+	if m.consoleAuth != nil {
+		input := m.consoleAuth.input
+		input.Width = max(1, w-2)
+		return renderChromeBox([]string{fitStyledLine(input.View(), max(1, w-2))}, w, styleInputBorderFocused)
+	}
 	border := styleInputBorder
 	if m.inputFocused() {
 		border = styleInputBorderFocused
@@ -4477,6 +4717,9 @@ func (m AgentModel) renderInputLine() string {
 }
 
 func (m AgentModel) visibleSlashSuggestions() []slashCommand {
+	if m.consoleAuth != nil {
+		return nil
+	}
 	suggestions := m.slashSuggestions()
 	limit := 5
 	if m.height > 0 {

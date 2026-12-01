@@ -70,7 +70,7 @@ func isRealUserTurn(m analyzer.Message) bool {
 }
 
 // CommitFinishToHistory 将 finish 结论写入 history，供下一轮追问引用
-func CommitFinishToHistory(history *[]analyzer.Message, action AgentAction, report string) {
+func CommitFinishToHistory(history *[]analyzer.Message, action AgentAction, report string, response *analyzer.AgentResponse) {
 	if history == nil {
 		return
 	}
@@ -78,14 +78,22 @@ func CommitFinishToHistory(history *[]analyzer.Message, action AgentAction, repo
 	if report == "" {
 		report = strings.TrimSpace(action.Thought)
 	}
-	*history = append(*history, analyzer.Message{
+	assistant := analyzer.Message{
 		Role:    "assistant",
 		Content: actionToJSON(action),
-	})
+	}
+	if response != nil {
+		assistant = response.WithReportReferences(assistant)
+	}
+	*history = append(*history, assistant)
 	if report != "" {
-		*history = append(*history, analyzer.Message{
+		summary := analyzer.Message{
 			Role:    "system",
 			Content: "【系统】本轮已结束。以下是结论摘要，供后续追问参考：\n" + report,
-		})
+		}
+		if response != nil {
+			summary = response.WithReportReferences(summary)
+		}
+		*history = append(*history, summary)
 	}
 }

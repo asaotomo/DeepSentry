@@ -80,3 +80,29 @@ func TestNoColorDisablesANSI(t *testing.T) {
 		t.Fatalf("StripANSIIfPlain()=%q", got)
 	}
 }
+
+func TestMissingVTCannotBeOverriddenByFancyOrForcedColor(t *testing.T) {
+	t.Setenv("DEEPSENTRY_NO_VT", "1")
+	t.Setenv("DEEPSENTRY_FANCY", "1")
+	t.Setenv("DEEPSENTRY_COLOR", "1")
+	t.Setenv("CLICOLOR_FORCE", "1")
+	if ColorEnabled() || !PlainTextMode() {
+		t.Fatal("unsupported VT was enabled by cosmetic overrides")
+	}
+	if got := TerminalText("\x1b[31m✅ 完成\x1b[0m"); got != "[OK] 完成" {
+		t.Fatalf("fallback text contains terminal escapes: %q", got)
+	}
+}
+
+func TestPlainTerminalKeycapNumbersHaveNoCombiningGlyphs(t *testing.T) {
+	t.Setenv("DEEPSENTRY_PLAIN", "1")
+	t.Setenv("DEEPSENTRY_FANCY", "")
+	t.Setenv("DEEPSENTRY_EMOJI", "")
+	for _, legacy := range []string{"", "1"} {
+		t.Setenv("DEEPSENTRY_LEGACY_CONSOLE", legacy)
+		got := TerminalText("1️⃣密码\n2⃣ 已完成\n🔟下一项\n普通数字 123 保留")
+		if got != "1. 密码\n2. 已完成\n10. 下一项\n普通数字 123 保留" {
+			t.Fatalf("keycap fallback legacy=%s: %q", legacy, got)
+		}
+	}
+}

@@ -108,75 +108,138 @@ func MemInfo(rt Runtime) (string, error) {
 	return fmt.Sprintf("%s 内存信息 (/proc/meminfo)\n%s", rt.tag(), truncate(string(data), 4000)), nil
 }
 
-// ProcessList 进程列表（遍历 /proc/[pid]/comm，无需 ps 命令）
-func ProcessList(rt Runtime, limit int) (string, error) {
+// ProcessList 进程列表。无 query 时同时保留低 PID 和高 PID，避免只看见系统早期进程。
+func ProcessList(rt Runtime, limit int, query string) (string, error) {
 	if rt.IsWindows {
 		if rt.Exec == nil {
 			return "", fmt.Errorf("执行器未初始化")
 		}
-		out, err := rt.Exec.Run("tasklist")
-		return fmt.Sprintf("%s Windows 进程列表\n%s", rt.tag(), truncate(out, 12000)), err
+		limit = normalizeProcLimit(limit)
+		script := fmt.Sprintf("Get-CimInstance Win32_Process | Select-Object -First %d ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | Format-Table -AutoSize | Out-String -Width 220", limit)
+		if q := strings.TrimSpace(query); q != "" {
+			like := powerShellLiteral("*" + strings.NewReplacer("*", "[*]", "?", "[?]").Replace(q) + "*")
+			script = fmt.Sprintf("Get-CimInstance Win32_Process | Where-Object { $_.Name -like %s -or $_.CommandLine -like %s -or $_.ExecutablePath -like %s } | Select-Object -First %d ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | Format-Table -AutoSize | Out-String -Width 220", like, like, like, limit)
+		}
+		out, err := rt.Exec.Run(windowsPowerShellCommand(script))
+		return fmt.Sprintf("%s Windows 进程列表\nPID 来自 Win32_Process，含父进程、路径和命令行。\n%s", rt.tag(), truncate(out, 16000)), err
 	}
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
-	}
-
-	pids, err := rt.listTarget("/proc")
+	limit = normalizeProcLimit(limit)
+	names, err := rt.listTarget("/proc")
 	if err != nil {
 		return "", err
 	}
-
-	var numericPids []int
-	for _, name := range pids {
+	var pids []int
+	for _, name := range names {
 		pid, err := strconv.Atoi(name)
-		if err != nil || pid <= 0 {
-			continue
+		if err == nil && pid > 0 {
+			pids = append(pids, pid)
 		}
-		numericPids = append(numericPids, pid)
 	}
-	sort.Ints(numericPids)
-
-	type procInfo struct {
-		pid  int
-		name string
-	}
-	// 仅读取前 limit 个 PID 的 comm，避免远程 SFTP 逐 PID 全量拉取
-	var procs []procInfo
-	for _, pid := range numericPids {
-		if len(procs) >= limit {
-			break
+	sort.Ints(pids)
+	query = strings.ToLower(strings.TrimSpace(query))
+	var rows []procRow
+	scanned := 0
+	if query == "" {
+		for _, pid := range selectProcPIDs(pids, limit) {
+			rows = append(rows, rt.readProcRow(pid))
 		}
-		comm, err := rt.readTarget(fmt.Sprintf("/proc/%d/comm", pid))
-		if err != nil {
-			continue
+		scanned = len(rows)
+	} else {
+		for i := len(pids) - 1; i >= 0 && len(rows) < limit && scanned < 1500; i-- {
+			scanned++
+			row := rt.readProcRow(pids[i])
+			hay := strings.ToLower(row.comm + " " + row.cmd + " " + row.exe)
+			if strings.Contains(hay, query) {
+				rows = append(rows, row)
+			}
 		}
-		procs = append(procs, procInfo{pid: pid, name: strings.TrimSpace(string(comm))})
+		sort.Slice(rows, func(i, j int) bool { return rows[i].pid < rows[j].pid })
 	}
-	totalProcs := len(numericPids)
-
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("%s 进程列表 (/proc, 无需 ps)\n", rt.tag()))
-	b.WriteString(fmt.Sprintf("%-8s %s\n", "PID", "COMM"))
-	for _, p := range procs {
-		b.WriteString(fmt.Sprintf("%-8d %s\n", p.pid, p.name))
+	if query == "" {
+		b.WriteString(fmt.Sprintf("共 %d 个进程，展示 %d 个。无 query 时同时保留低 PID 和高 PID，避免漏掉后启动的进程。\n", len(pids), len(rows)))
+	} else {
+		b.WriteString(fmt.Sprintf("query=%s，从高 PID 向下扫描 %d 个，命中 %d 个。扫描上限 1500。\n", query, scanned, len(rows)))
 	}
-	if totalProcs > limit {
-		b.WriteString(fmt.Sprintf("\n...(共 %d 进程，仅显示前 %d)...", totalProcs, limit))
+	b.WriteString(fmt.Sprintf("%-8s %-8s %-8s %-16s %s\n", "PID", "PPID", "UID", "COMM", "EXE / CMD"))
+	for _, row := range rows {
+		b.WriteString(fmt.Sprintf("%-8d %-8s %-8s %-16s %s\n    %s\n", row.pid, row.ppid, row.uid, truncateOneLine(row.comm, 16), truncateOneLine(row.exe, 160), truncateOneLine(row.cmd, 180)))
 	}
 	return b.String(), nil
 }
 
-// FileHash 文件 SHA256（通过 ReadTargetFile，无需 sha256sum 命令）
-func FileHash(rt Runtime, path string) (string, error) {
-	data, err := rt.readTargetLimited(path, 10<<20)
-	if err != nil {
-		return "", err
+type procRow struct {
+	pid  int
+	ppid string
+	uid  string
+	comm string
+	exe  string
+	cmd  string
+}
+
+func normalizeProcLimit(limit int) int {
+	if limit <= 0 {
+		return 50
 	}
-	sum := sha256Sum(data)
-	return fmt.Sprintf("%s 文件哈希\n路径: %s\nSHA256: %s\n大小: %d 字节", rt.tag(), strings.TrimSpace(path), sum, len(data)), nil
+	if limit > 200 {
+		return 200
+	}
+	return limit
+}
+
+func selectProcPIDs(pids []int, limit int) []int {
+	if len(pids) <= limit {
+		out := append([]int(nil), pids...)
+		sort.Ints(out)
+		return out
+	}
+	sorted := append([]int(nil), pids...)
+	sort.Ints(sorted)
+	head := limit / 3
+	if head < 1 {
+		head = 1
+	}
+	tail := limit - head
+	out := append([]int{}, sorted[:head]...)
+	out = append(out, sorted[len(sorted)-tail:]...)
+	return out
+}
+
+func (rt Runtime) readProcRow(pid int) procRow {
+	id := strconv.Itoa(pid)
+	row := procRow{pid: pid, ppid: "-", uid: "-", comm: "-", exe: "-", cmd: "-"}
+	if comm := rt.readProcText("/proc/" + id + "/comm"); comm != "" {
+		row.comm = oneLine(comm)
+	}
+	row.ppid, row.uid = parseProcStatus(rt.readProcText("/proc/" + id + "/status"))
+	if cmd := rt.readProcCmdline(id); cmd != "" {
+		row.cmd = cmd
+	}
+	if link, err := rt.readTargetLink("/proc/" + id + "/exe"); err == nil && strings.TrimSpace(link) != "" {
+		row.exe = strings.TrimSpace(link)
+	}
+	return row
+}
+
+func parseProcStatus(text string) (ppid, uid string) {
+	ppid, uid = "-", "-"
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "PPid:") {
+			ppid = strings.TrimSpace(strings.TrimPrefix(line, "PPid:"))
+		}
+		if strings.HasPrefix(line, "Uid:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				uid = fields[1]
+			}
+		}
+	}
+	return ppid, uid
+}
+
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func windowsSystemCommand(rt Runtime, command, label string, limit int) (string, error) {

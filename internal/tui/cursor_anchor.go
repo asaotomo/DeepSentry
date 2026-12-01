@@ -251,7 +251,7 @@ func (m AgentModel) syncInputCursorAnchor() {
 	if m.cursorAnchor == nil {
 		return
 	}
-	if m.quitting {
+	if m.quitting || m.consoleAuth != nil {
 		m.cursorAnchor.hide()
 		return
 	}
@@ -267,7 +267,7 @@ func (m AgentModel) syncInputCursorAnchorForLayout(headerH, bodyH, suggestionsH,
 	if m.cursorAnchor == nil {
 		return
 	}
-	if m.quitting {
+	if m.quitting || m.consoleAuth != nil {
 		m.cursorAnchor.hide()
 		return
 	}

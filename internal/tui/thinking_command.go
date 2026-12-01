@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,8 +11,8 @@ import (
 
 func (m *AgentModel) handleThinkingSlash(arg string) {
 	action := strings.ToLower(strings.TrimSpace(arg))
-	if !config.GlobalConfig.IsDeepSeek() {
-		m.appendLine("info", "当前主模型不是 DeepSeek；thinking_mode/reasoning_effort 只会对 DeepSeek 端点生效。", "thinking")
+	if !primaryModelConfig().IsDeepSeek() {
+		m.appendLine("info", "思考模式设置适用于 DeepSeek 主模型。", "thinking")
 		return
 	}
 	fields := strings.Fields(action)
@@ -68,15 +69,24 @@ func (m *AgentModel) handleThinkingSlash(arg string) {
 }
 
 func (m *AgentModel) applyThinkingPatch(mode, effort string) {
-	out, err := config.ManageConfig(map[string]string{
-		"action":  "patch",
-		"changes": fmt.Sprintf(`{"thinking_mode":%q,"reasoning_effort":%q}`, mode, effort),
-	})
+	out, err := m.persistThinkingMode(mode, effort)
 	if err != nil {
 		m.appendLine("error", "更新思考模式失败: "+err.Error(), err.Error())
 		return
 	}
 	m.appendLine("result", "已更新 DeepSeek 思考模式。\n"+thinkingStatusText(config.GlobalConfig), out)
+}
+
+func (m *AgentModel) persistThinkingMode(mode, effort string) (string, error) {
+	if m.running || m.pendingAsk != nil {
+		return "", errors.New("请在当前任务结束后调整思考模式")
+	}
+	return config.SetOperatorDeepSeekThinking(mode, effort)
+}
+
+func primaryModelConfig() config.Config {
+	cfg := config.GlobalConfig
+	return cfg.ConfigForModel(cfg.EffectiveModels()[0])
 }
 
 func (m *AgentModel) applyOutputBudget(raw string) {
@@ -125,13 +135,20 @@ func parseOutputBudget(raw string) (int, error) {
 }
 
 func thinkingStatusText(cfg config.Config) string {
+	cfg = cfg.ConfigForModel(cfg.EffectiveModels()[0])
 	mode := "开启"
+	effort := cfg.EffectiveReasoningEffort()
 	if cfg.EffectiveThinkingMode() == "disabled" {
 		mode = "关闭"
-	}
-	effort := cfg.EffectiveReasoningEffort()
-	if effort == "" {
+		effort = "未启用"
+	} else if effort == "" {
 		effort = "默认 high"
+	}
+	modeSource := "手动"
+	configuredMode := strings.ToLower(strings.TrimSpace(cfg.ThinkingMode))
+	configuredEffort := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort))
+	if (configuredMode == "" || configuredMode == "auto") && (configuredEffort == "" || configuredEffort == "auto") {
+		modeSource = "自动"
 	}
 	caps := cfg.EffectiveModelCapabilities()
 	output := fmt.Sprintf("%d", caps.ReservedOutputTokens)
@@ -150,8 +167,7 @@ func thinkingStatusText(cfg config.Config) string {
 	if cfg.EffectiveReasoningEffort() == "max" && cfg.EffectiveLLMTimeout() < 300 {
 		timeoutAdvice = "\n提示: max effort 推理较慢，建议将 llm_timeout_sec 设为 300 或更高。"
 	}
-	return fmt.Sprintf(`DeepSeek 思考模式: %s
+	return fmt.Sprintf(`DeepSeek 思考模式: %s（%s）
 推理强度: %s · 输出预算: %s（%s）%s · 上下文: %d · LLM 超时: %ds%s
-切换: /thinking on | off | low | high | max | auto | budget 64k | budget auto
-说明: 思考模式不支持 temperature；关闭思考后 temperature/top_p 才会生效。响应中的 reasoning_content 会在工具调用链中完整回传。`, mode, effort, output, budgetSource, modelLimit, caps.ContextWindowTokens, cfg.EffectiveLLMTimeout(), timeoutAdvice)
+输入 /settings 并描述想用的思考模式，或用 /thinking on | off | low | high | max | auto | budget 64k | budget auto`, mode, modeSource, effort, output, budgetSource, modelLimit, caps.ContextWindowTokens, cfg.EffectiveLLMTimeout(), timeoutAdvice)
 }

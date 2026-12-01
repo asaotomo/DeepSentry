@@ -87,8 +87,10 @@ func SearchAliases(name string) []string {
 
 var toolSearchAliases = map[string][]string{
 	"config_manage":          {"你自己的配置", "你自己", "自身配置", "你的设置", "你的模型", "给你配置", "给你添加", "调整上下文", "配置状态", "deepsentry", "config.yaml"},
+	"media_process":          {"播客", "朗读", "语音合成", "转写", "录音", "OCR", "扫描件", "/media", "podcast", "tts", "asr"},
+	"settings_apply":         {"脱敏", "智能脱敏", "脱敏规则", "/settings", "主模型", "终端主题", "思考模式", "改设置", "修改设置"},
 	"task_wait":              {"等待下载", "下载完成", "等待文件", "等下载", "smart wait", "等待条件"},
-	"task_context":           {"长任务", "任务进度", "恢复任务", "工作记录"},
+	"task_context":           {"长任务", "任务进度", "恢复任务", "工作记录", "网页巡检", "截图核验", "报告生成", "可恢复流程"},
 	"schedule_task":          {"每分钟", "每30分钟", "两小时后", "2小时后", "周期任务", "定时任务", "延时任务"},
 	"host_incident_baseline": {"主机应急", "应急基线", "incident baseline"},
 	"proc_socket_map":        {"异常外联", "外联进程", "socket pid", "c2 process"},
@@ -107,6 +109,7 @@ var toolSearchAliases = map[string][]string{
 	"zip_password_recover":   {"zipcracker", "zip密码", "压缩包密码", "伪加密", "zipcrypto", "winzip aes", "字典爆破", "掩码爆破", "crc32", "四位数字"},
 	"fleet_inventory":        {"fleet清单", "多目标清单", "目标盘点"},
 	"fleet_exec":             {"fleet批量", "批量端口", "多目标健康", "ssh中断", "批量巡检"},
+	"file_serve":             {"临时文件服务", "网页下载", "文件台", "ftp服务", "断点续传", "分片上传", "把文件下到本地", "上传到服务器", "双向传输"},
 	"fleet_file":             {"多目标证据文件", "批量文件", "fleet file"},
 	"web_snapshot":           {"网页表单", "页面脚本", "forms scripts", "网页快照"},
 	"http_fetch":             {"http", "响应正文", "接口正文", "json", "公开暴露", "http状态", "response body", "api response"},

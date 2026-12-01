@@ -106,6 +106,9 @@ func TestOfficialChineseMultimodalModelsAreAutoDetected(t *testing.T) {
 		{"mimo", "mimo-v2.6-flash", 1_000_000},
 		{"mimo", "mimo-v2.5", 1_000_000},
 		{"xai", "grok-4.7", 500_000},
+		{"openai", "gpt-6.2-astra", 1_050_000},
+		{"openai", "gpt-6.2-sol", 1_050_000},
+		{"openai", "gpt-6.1-terra", 1_050_000},
 		{"openai", "gpt-6-astra", 1_050_000},
 		{"openai", "gpt-6-sol", 1_050_000},
 		{"openai", "gpt-6-luna", 1_050_000},
@@ -121,6 +124,19 @@ func TestOfficialChineseMultimodalModelsAreAutoDetected(t *testing.T) {
 		capabilities := (Config{Provider: test.provider, ModelName: test.model, VisionMode: "auto"}).EffectiveModelCapabilities()
 		if !capabilities.SupportsVision || capabilities.VisionSource != "model-catalog" || capabilities.ContextWindowTokens != test.context {
 			t.Fatalf("%s/%s capabilities=%#v", test.provider, test.model, capabilities)
+		}
+	}
+}
+
+func TestGPT62BudgetsRespectPublishedInputAndOutputLimits(t *testing.T) {
+	for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol"} {
+		cfg := Config{Provider: "openai", ModelName: model, ContextUtilization: 0.90, HistoryBudgetTokens: -1}
+		if got := cfg.RequestHistoryBudgetTokens(2_000); got != 920_000 {
+			t.Errorf("%s history budget = %d, want 920000 with request overhead", model, got)
+		}
+		cfg.ReservedOutputTokens = 200_000
+		if got := cfg.EffectiveModelCapabilities().ReservedOutputTokens; got != 128_000 {
+			t.Errorf("%s output budget = %d, want 128000", model, got)
 		}
 	}
 }

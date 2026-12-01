@@ -30,7 +30,7 @@ func enableWindowsANSI() {
 	stdout := windows.Handle(os.Stdout.Fd())
 	var mode uint32
 	if err := windows.GetConsoleMode(stdout, &mode); err == nil {
-		mode |= windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING
+		mode |= windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING
 		if err := windows.SetConsoleMode(stdout, mode); err != nil {
 			_ = os.Setenv("DEEPSENTRY_NO_VT", "1")
 			_ = os.Setenv("DEEPSENTRY_NO_COLOR", "1")
@@ -48,7 +48,7 @@ func enableWindowsANSI() {
 	// which the TUI enables itself, does not need this flag.
 	stdin := windows.Handle(os.Stdin.Fd())
 	if err := windows.GetConsoleMode(stdin, &mode); err == nil {
-		windows.SetConsoleMode(stdin, windowsConsoleInputMode(mode))
+		_ = configureWindowsConsoleInput(mode, func(next uint32) error { return windows.SetConsoleMode(stdin, next) })
 	}
 	// A previous crash can leave ?1003h active in Windows Terminal. Those
 	// reports arrive even after ENABLE_MOUSE_INPUT is cleared.

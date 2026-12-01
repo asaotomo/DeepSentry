@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"ai-edr/internal/config"
@@ -28,17 +29,20 @@ import (
 )
 
 type ServerStatus struct {
-	Name         string
-	Transport    string
-	State        string
-	Error        string
-	Protocol     string
-	Instructions string
-	Tools        int
-	Resources    int
-	Templates    int
-	Prompts      int
-	Auth         string
+	Name            string
+	Transport       string
+	State           string
+	Error           string
+	Protocol        string
+	PeerName        string
+	PeerVersion     string
+	Instructions    string
+	Tools           int
+	AdvertisedTools int
+	Resources       int
+	Templates       int
+	Prompts         int
+	Auth            string
 }
 
 type ExternalResource struct {
@@ -338,6 +342,10 @@ func connectWithOAuthHandler(cfg ServerConfig, oauthHandler sdkauth.OAuthHandler
 	if init != nil {
 		conn.status.Protocol = init.ProtocolVersion
 		conn.status.Instructions = strings.TrimSpace(init.Instructions)
+		if init.ServerInfo != nil {
+			conn.status.PeerName = printablePeerField(init.ServerInfo.Name)
+			conn.status.PeerVersion = printablePeerField(init.ServerInfo.Version)
+		}
 	}
 	if err := conn.refreshCapabilities(); err != nil {
 		_ = session.Close()
@@ -407,26 +415,33 @@ func (conn *sdkConnection) refreshCapabilities() error {
 	ctx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
 	defer cancel()
 
-	toolCount := 0
+	capabilities := conn.session.InitializeResult().Capabilities
+	toolCount, advertisedToolCount := 0, 0
 	discovered := make([]serverToolHandler, 0)
-	for tool, err := range conn.session.Tools(ctx, nil) {
-		if err != nil {
-			return err
+	if capabilities == nil || capabilities.Tools != nil {
+		for tool, err := range conn.session.Tools(ctx, nil) {
+			if err != nil {
+				return err
+			}
+			if tool == nil {
+				continue
+			}
+			advertisedToolCount++
+			if !conn.toolEnabled(tool.Name) {
+				continue
+			}
+			schema, _ := tool.InputSchema.(map[string]interface{})
+			external := ExternalTool{
+				Name: tool.Name, OriginalName: tool.Name, Description: tool.Description,
+				Server: conn.serverName, InputSchema: schema, Annotations: convertSDKToolAnnotations(tool.Annotations),
+			}
+			originalName := tool.Name
+			handler := func(args map[string]string) (string, error) {
+				return conn.callTool(originalName, schema, args)
+			}
+			discovered = append(discovered, serverToolHandler{tool: external, handler: handler})
+			toolCount++
 		}
-		if tool == nil || !conn.toolEnabled(tool.Name) {
-			continue
-		}
-		schema, _ := tool.InputSchema.(map[string]interface{})
-		external := ExternalTool{
-			Name: tool.Name, OriginalName: tool.Name, Description: tool.Description,
-			Server: conn.serverName, InputSchema: schema, Annotations: convertSDKToolAnnotations(tool.Annotations),
-		}
-		originalName := tool.Name
-		handler := func(args map[string]string) (string, error) {
-			return conn.callTool(originalName, schema, args)
-		}
-		discovered = append(discovered, serverToolHandler{tool: external, handler: handler})
-		toolCount++
 	}
 	discoveredTools := make([]ExternalTool, 0, len(discovered))
 	for _, item := range discovered {
@@ -449,30 +464,34 @@ func (conn *sdkConnection) refreshCapabilities() error {
 	globalRegistry.replaceServerHandlers(conn.serverName, discovered)
 
 	resources := make([]ExternalResource, 0)
-	for resource, err := range conn.session.Resources(ctx, nil) {
-		if err != nil {
-			break
-		}
-		if resource != nil {
-			resources = append(resources, ExternalResource{Server: conn.serverName, URI: resource.URI, Name: resource.Name, Title: resource.Title, Description: resource.Description, MIMEType: resource.MIMEType, Size: resource.Size})
-		}
-	}
 	templates := make([]ExternalResourceTemplate, 0)
-	for template, err := range conn.session.ResourceTemplates(ctx, nil) {
-		if err != nil {
-			break
+	if capabilities == nil || capabilities.Resources != nil {
+		for resource, err := range conn.session.Resources(ctx, nil) {
+			if err != nil {
+				break
+			}
+			if resource != nil {
+				resources = append(resources, ExternalResource{Server: conn.serverName, URI: resource.URI, Name: resource.Name, Title: resource.Title, Description: resource.Description, MIMEType: resource.MIMEType, Size: resource.Size})
+			}
 		}
-		if template != nil {
-			templates = append(templates, ExternalResourceTemplate{Server: conn.serverName, URITemplate: template.URITemplate, Name: template.Name, Title: template.Title, Description: template.Description, MIMEType: template.MIMEType})
+		for template, err := range conn.session.ResourceTemplates(ctx, nil) {
+			if err != nil {
+				break
+			}
+			if template != nil {
+				templates = append(templates, ExternalResourceTemplate{Server: conn.serverName, URITemplate: template.URITemplate, Name: template.Name, Title: template.Title, Description: template.Description, MIMEType: template.MIMEType})
+			}
 		}
 	}
 	prompts := make([]ExternalPrompt, 0)
-	for prompt, err := range conn.session.Prompts(ctx, nil) {
-		if err != nil {
-			break
-		}
-		if prompt != nil {
-			prompts = append(prompts, ExternalPrompt{Server: conn.serverName, Name: prompt.Name, Title: prompt.Title, Description: prompt.Description, Arguments: prompt.Arguments})
+	if capabilities == nil || capabilities.Prompts != nil {
+		for prompt, err := range conn.session.Prompts(ctx, nil) {
+			if err != nil {
+				break
+			}
+			if prompt != nil {
+				prompts = append(prompts, ExternalPrompt{Server: conn.serverName, Name: prompt.Name, Title: prompt.Title, Description: prompt.Description, Arguments: prompt.Arguments})
+			}
 		}
 	}
 	conn.mu.Lock()
@@ -482,6 +501,7 @@ func (conn *sdkConnection) refreshCapabilities() error {
 	conn.status.State = "connected"
 	conn.status.Error = ""
 	conn.status.Tools = toolCount
+	conn.status.AdvertisedTools = advertisedToolCount
 	conn.status.Resources = len(resources)
 	conn.status.Templates = len(templates)
 	conn.status.Prompts = len(prompts)
@@ -1027,8 +1047,17 @@ func FormatServerStatus() string {
 	var b strings.Builder
 	for _, status := range statuses {
 		line := fmt.Sprintf("- %s [%s] %s · tools=%d resources=%d templates=%d prompts=%d", status.Name, status.Transport, status.State, status.Tools, status.Resources, status.Templates, status.Prompts)
+		if status.AdvertisedTools > status.Tools {
+			line += fmt.Sprintf(" · advertised_tools=%d", status.AdvertisedTools)
+		}
 		if status.Protocol != "" {
 			line += " · protocol=" + status.Protocol
+		}
+		if status.PeerName != "" {
+			line += " · server=" + status.PeerName
+		}
+		if status.PeerVersion != "" {
+			line += " · version=" + status.PeerVersion
 		}
 		if status.Auth != "" {
 			line += " · auth=" + status.Auth
@@ -1046,6 +1075,18 @@ func FormatServerStatus() string {
 		b.WriteString(line + "\n")
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func printablePeerField(value string) string {
+	if len(value) > 128 {
+		return ""
+	}
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return -1
+	}, value))
 }
 
 func mcpAuthMode(cfg ServerConfig, oauth bool) string {

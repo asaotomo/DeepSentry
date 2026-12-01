@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-ds-theme="auto">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light"><title>文件工作台 · DeepSentry</title>
+<!--DEEPSENTRY_WEB_THEME-->
+<style>
+.workspace-header{align-items:flex-end}.workspace-header .ds-button{min-height:44px;padding:10px 19px}.session-overview{display:grid;grid-template-columns:minmax(0,1fr) 160px 160px;gap:24px;padding:20px 24px;margin-bottom:24px;background:var(--accent-soft);border:1px solid var(--line);border-radius:13px}.metric-label{font-size:11px;color:var(--muted);margin-bottom:6px}.metric-value{font-size:14px;font-weight:550;color:var(--strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.metric-value.mono{font-family:Consolas,monospace;font-size:13px}.metric+.metric{border-left:1px solid var(--line);padding-left:24px}.file-panel{overflow:visible}.file-toolbar{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:17px 22px;border-bottom:1px solid var(--line)}.location{display:flex;align-items:center;gap:12px;min-width:0}.crumbs{display:flex;align-items:center;gap:3px;flex-wrap:wrap;min-width:0}.crumbs button{background:transparent;border:0;color:var(--muted);font-size:12px;padding:4px 6px;border-radius:5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.crumbs button:last-of-type{color:var(--strong);font-weight:600}.crumbs button:hover{background:var(--accent-soft);color:var(--accent)}.sep{font-size:16px;color:var(--subtle)}.toolbar-actions{display:flex;align-items:center;gap:7px}.search-box{display:flex;align-items:center;gap:8px;width:210px;flex-shrink:0;color:var(--subtle)}.search-box input{background:transparent;color:var(--text);width:100%;border:0;outline:0;font-size:12px;padding:6px 0;min-width:0}.search-box input::placeholder{color:var(--subtle)}.toolbar-divider{width:1px;height:20px;background:var(--line);margin:0 7px}.drop-hint{display:flex;align-items:center;justify-content:space-between;gap:20px;margin:18px 22px 8px;padding:15px 18px;border:1px dashed var(--border);border-radius:10px;color:var(--muted);font-size:12px;background:var(--bg)}.drop-hint strong{color:var(--text);font-weight:550}.drop-hint .upload-symbol{color:var(--accent);width:26px;height:26px;margin-right:12px}.drop-copy{display:flex;align-items:center}.drop-hint .ds-button{background:transparent}.list{position:relative;min-height:320px}.list.hot{outline:2px solid var(--accent);outline-offset:-2px;background:var(--accent-soft)}.list.hot::after{content:"松开文件，上传到当前目录";position:absolute;inset:16px;border:2px dashed var(--accent);border-radius:12px;display:grid;place-items:center;background:var(--surface);opacity:.95;color:var(--accent);font-size:18px;pointer-events:none;z-index:3}table{width:100%;border-collapse:collapse;table-layout:fixed}th{text-align:left;padding:14px 22px 11px;font-size:11px;font-weight:550;color:var(--muted);border-bottom:1px solid var(--line)}th:last-child{text-align:right}td{height:65px;padding:12px 22px;border-bottom:1px solid var(--line);font-size:12px;vertical-align:middle}tbody tr:last-child td{border-bottom:0}tbody tr:hover td{background:var(--accent-soft)}.name-content{display:flex;align-items:center;gap:12px;min-width:0}.file-symbol{width:34px;height:38px;display:grid;place-items:center;flex-shrink:0;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--muted)}.dir .file-symbol{color:var(--accent);background:var(--accent-soft);border-color:transparent}.filename{display:block;color:var(--text);font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;min-width:0;background:transparent;border:0;padding:0;text-align:left}.filename:hover{color:var(--accent);text-decoration:none}.size-cell,.date-cell{color:var(--muted);font-variant-numeric:tabular-nums}.ops-inner{display:flex;align-items:center;gap:8px;justify-content:flex-end}.row-download{font-size:12px;padding:5px 8px;border-radius:6px;background:transparent;color:var(--accent);text-decoration:none;white-space:nowrap}.row-download:hover{background:var(--accent-soft);text-decoration:none}.more{position:relative;display:inline-block}.more summary{display:grid;place-items:center;width:29px;height:29px;border-radius:6px;color:var(--muted);cursor:pointer;list-style:none;font-size:20px;line-height:1}.more summary::-webkit-details-marker{display:none}.more[open] summary,.more summary:hover{background:var(--surface-3);color:var(--strong)}.more-menu{position:absolute;right:0;top:35px;z-index:5;min-width:145px;padding:5px;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow)}.more-menu button{display:block;width:100%;text-align:left;font-size:12px;padding:8px 10px;border:0;border-radius:5px;color:var(--text);background:transparent}.more-menu button:hover{background:var(--accent-soft);color:var(--accent)}.more-menu .destructive{color:var(--red)}.empty{text-align:center;padding:60px 20px!important;color:var(--muted)}.empty .empty-icon{margin:0 auto 16px;display:grid;place-items:center;width:64px;height:64px;border-radius:18px;background:var(--accent-soft);color:var(--accent)}.empty svg{width:30px;height:30px}.empty strong{display:block;color:var(--text);font-size:14px;font-weight:550;margin:0 0 5px}.empty p{font-size:12px;margin:0}.panel-footer{border-radius:0 0 16px 16px;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 22px;border-top:1px solid var(--line);font-size:11px;color:var(--muted);background:var(--bg)}.panel-footer .count{font-variant-numeric:tabular-nums}.status{margin:16px 0 0;font-size:12px;color:var(--muted);line-height:1.8;overflow-wrap:anywhere}.status:empty{display:none}.status.bad,.bad{color:var(--red)}.status.ok{color:var(--green)}.transfer{display:flex;align-items:center;gap:14px;border:1px solid var(--line);background:var(--surface);border-radius:12px;padding:16px 20px;margin-top:18px;font-size:12px;color:var(--muted)}.transfer svg{color:var(--accent)}.transfer-main{flex:1;min-width:0}.transfer-main span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.transfer progress{width:100%;height:4px;display:block;margin-top:9px;accent-color:var(--accent)}.transfer progress::-webkit-progress-bar{background:var(--surface-3);border-radius:4px}.transfer progress::-webkit-progress-value{background:var(--accent);border-radius:4px}.login{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:24px;background:var(--overlay);backdrop-filter:blur(12px)}.login-card{width:min(420px,100%);padding:34px;border:1px solid var(--border);background:var(--surface);border-radius:19px;box-shadow:var(--shadow)}.login-mark{width:50px;height:54px;display:grid;place-items:center;color:var(--accent);background:var(--accent-soft);border-radius:13px;margin-bottom:23px}.login-mark svg{width:28px;height:30px}.login-card h1{font-size:25px;letter-spacing:-.7px;font-weight:650;line-height:1.3;margin:0 0 10px;color:var(--strong)}.login-card .ds-button{width:100%;margin-top:23px;height:43px}.login-caption{font-size:11px;text-align:center;margin:18px 0 0;color:var(--subtle)}.account-menu{display:flex;gap:6px;align-items:center}.desktop-only{display:inline}.warning-box{padding:12px 14px;background:var(--red-soft);border-radius:9px;color:var(--red)!important}.dialog-icon{display:grid;place-items:center;width:42px;height:42px;border-radius:11px;color:var(--accent);background:var(--accent-soft);margin-bottom:18px}@media(max-width:1000px){td,th{padding-left:16px;padding-right:16px}.search-box{width:160px}.date-cell{font-size:11px}.session-overview{grid-template-columns:minmax(0,1fr) 110px 110px}.metric+.metric{padding-left:18px}}@media(max-width:700px){.workspace-header{align-items:flex-start}.workspace-header .ds-button{padding:9px 12px;min-height:40px}.workspace-header .ds-button svg{display:none}.session-overview{grid-template-columns:1fr 1fr;gap:16px;padding:18px}.metric:first-child{grid-column:1/-1}.metric:nth-child(2){padding-left:0;border-left:0}.metric:last-child{padding-left:16px}.file-toolbar{padding:13px 14px;flex-wrap:wrap;gap:12px}.location{width:100%}.toolbar-actions{width:100%;justify-content:space-between}.search-box{width:auto;flex:1}.toolbar-divider{display:none}.date-col,.date-cell{display:none}.name-col{width:53%!important}.size-col{width:20%!important}.ops-col{width:27%!important}td,th{padding:12px 10px}td{height:66px}.file-symbol{width:28px;height:33px}.name-content{gap:9px}.filename{font-size:12px}.ops-inner{gap:1px}.row-download{display:inline-flex;align-items:center;min-height:36px;padding:5px 3px;font-size:12px}.more summary{width:36px;height:36px}.drop-hint{margin:12px 12px 4px;padding:13px;gap:8px}.drop-hint .ds-button{display:none}.drop-copy{font-size:11px}.drop-copy .upload-symbol{margin-right:9px}.panel-footer{padding:12px;font-size:10px}.desktop-only{display:none}.ds-top-actions .ds-pill{display:none}.account-menu .ds-button{padding:6px;font-size:11px;min-height:32px}.login-card{padding:28px}.transfer{padding:14px;gap:10px}.transfer-main{font-size:11px}}
+</style>
+</head><body>
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true"><defs><symbol id="shield" viewBox="0 0 32 36"><path d="M16 2 29 7v10c0 8-6 13-13 17C9 30 3 25 3 17V7Z"/><path d="M10 13h12v9H10zM12 13V9m8 4V9m-7 8h.1m5.8 0h.1M13 21h6"/></symbol><symbol id="folder" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 9h18"/></symbol><symbol id="document" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8m-8 4h5"/></symbol><symbol id="upload" viewBox="0 0 24 24"><path d="M8 16l4-4 4 4m-4-4v10M5 17a5 5 0 0 1-.7-9.8 8 8 0 0 1 15-1A5 5 0 0 1 20 16"/></symbol><symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol></defs></svg>
+<header class="ds-topbar"><a class="ds-brand" href="/" aria-label="DeepSentry 文件台"><span class="ds-logo"><svg><use href="#shield"/></svg></span>DeepSentry<span class="ds-brand-divider"></span><span class="ds-page-name">文件工作台</span></a><div class="ds-top-actions"><button class="ds-theme-toggle" type="button" aria-label="切换主题"></button><div class="account-menu"><button class="ds-button quiet small" id="chpass">修改口令</button><button class="ds-button quiet small" id="logout">退出</button></div></div></header>
+<main class="ds-shell">
+<section class="ds-hero workspace-header"><div><div class="ds-eyebrow">FILE WORKSPACE</div><h1>文件工作台</h1><p>在设备与电脑之间，轻松整理、上传与下载文件。</p></div><button class="ds-button primary" id="pick"><svg><use href="#upload"/></svg>上传文件</button></section>
+<section class="session-overview" aria-label="当前共享会话"><div class="metric"><div class="metric-label">共享目录</div><div class="metric-value mono" id="meta">登录后查看当前目录</div></div><div class="metric"><div class="metric-label">访问权限</div><div class="metric-value" id="accessMode">等待认证</div></div><div class="metric"><div class="metric-label">会话剩余时间</div><div class="metric-value mono" id="ttlText">—</div></div></section>
+<section class="ds-panel file-panel"><div class="file-toolbar"><nav class="location" aria-label="目录导航"><button class="ds-icon-button" id="updir" title="返回上级目录" aria-label="返回上级目录"><svg viewBox="0 0 24 24"><path d="m12 5-7 7m7-7 7 7m-7-7v15"/></svg></button><div class="crumbs" id="crumbs"></div></nav><div class="toolbar-actions"><label class="search-box"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input type="search" id="search" aria-label="搜索当前目录" placeholder="搜索当前目录…"></label><span class="toolbar-divider"></span><button class="ds-button quiet small" id="mkdir">新建文件夹</button><button class="ds-button quiet small" id="zip">打包下载</button><button class="ds-icon-button" id="reload" title="刷新列表" aria-label="刷新列表"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 6M4 12l2 6a7 7 0 0 0 12-1"/></svg></button></div></div>
+<div class="list" id="drop"><div class="drop-hint" id="uploadHint"><div class="drop-copy"><svg class="upload-symbol"><use href="#upload"/></svg><span><strong>拖放文件到此处</strong><br>也可选择文件，上传到当前目录</span></div><button class="ds-button small" id="pickAlt">选择文件</button></div><input id="file" type="file" multiple hidden><table aria-label="共享文件列表"><colgroup><col class="name-col" style="width:43%"><col class="size-col" style="width:14%"><col class="date-col" style="width:23%"><col class="ops-col" style="width:20%"></colgroup><thead><tr><th scope="col">文件名称</th><th scope="col">大小</th><th class="date-cell" scope="col">修改时间</th><th scope="col">操作</th></tr></thead><tbody id="rows"></tbody></table></div><div class="panel-footer"><span class="count" id="entryCount">等待连接</span><span>DeepSentry<span class="desktop-only"> · 当前共享目录</span></span></div></section>
+<p class="status" id="note" role="status" aria-live="polite"></p><div class="transfer hidden" id="upline"><svg><use href="#upload"/></svg><div class="transfer-main"><span id="upstatus">准备上传</span><progress id="bar" max="1" value="0" aria-label="上传进度"></progress></div><button class="ds-button quiet small" id="cancelUpload">取消</button></div>
+<footer class="ds-footer"><span><strong>DeepSentry</strong> · 文件工作台</span><span id="sessionHint">本次共享仅在服务有效期内可用</span></footer></main>
+<div class="login" id="login" role="dialog" aria-modal="true" aria-labelledby="loginTitle"><form class="login-card" id="loginform"><div class="login-mark"><svg><use href="#lock"/></svg></div><div class="ds-eyebrow">DEEPSENTRY / ACCESS</div><h1 id="loginTitle">连接文件工作台</h1><p class="ds-field-hint">输入 DeepSentry 本次启动文件服务时提供的账号与口令。</p><label class="ds-label" for="username">账号</label><input class="ds-input" id="username" name="username" autocomplete="username" placeholder="输入账号" required><label class="ds-label" for="password">访问口令</label><input class="ds-input" id="password" name="password" type="password" autocomplete="current-password" placeholder="输入本次访问口令" required><p class="ds-error" id="loginerr" role="alert"></p><button class="ds-button primary" type="submit">进入工作台 <span aria-hidden="true">→</span></button><p class="login-caption">登录后可管理文件与更改访问口令</p></form></div>
+<dialog class="ds-dialog" id="editbox" aria-labelledby="edittitle"><form id="editform"><div class="dialog-icon"><svg><use href="#folder"/></svg></div><h2 id="edittitle">重命名</h2><p id="edithelp"></p><label class="ds-label" id="editlabel" for="editvalue">新名称</label><input class="ds-input" name="value" id="editvalue" required><p class="ds-error" id="editerr" role="alert"></p><div class="ds-dialog-actions"><button class="ds-button" id="editcancel" type="button">取消</button><button class="ds-button primary" type="submit">确认</button></div></form></dialog>
+<dialog class="ds-dialog" id="passbox" aria-labelledby="passtitle"><form id="passform"><div class="dialog-icon"><svg><use href="#lock"/></svg></div><h2 id="passtitle">修改访问口令</h2><p>更新后，网页与 FTP 的新登录将使用新口令。</p><label class="ds-label" for="currentpass">当前口令</label><input class="ds-input" id="currentpass" name="current" type="password" autocomplete="current-password" required><label class="ds-label" for="nextpass">新口令</label><input class="ds-input" id="nextpass" name="next" type="password" autocomplete="new-password" minlength="8" required><p class="ds-field-hint">至少 8 个字符。</p><p class="ds-error" id="passerr" role="alert"></p><div class="ds-dialog-actions"><button class="ds-button" id="passcancel" type="button">取消</button><button class="ds-button primary" type="submit">保存口令</button></div></form></dialog>
+<dialog class="ds-dialog" id="deletebox" aria-labelledby="deletetitle"><form id="deleteform"><h2 id="deletetitle">删除文件</h2><p id="deleteName"></p><p class="warning-box" id="deleteHelp"></p><p class="ds-error" id="deleteerr" role="alert"></p><div class="ds-dialog-actions"><button class="ds-button" id="deletecancel" type="button">取消</button><button class="ds-button danger" type="submit">确认删除</button></div></form></dialog>
+<script>
+
+const CHUNK = 4 * 1024 * 1024;
+const state = { path: "", readOnly: false, entries: [], uploading: false, expiresAt: 0 };
+const $ = (id) => document.getElementById(id);
+
+function note(text, kind) {
+  const el = $("note");
+  el.textContent = text || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+function icon(name) { const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); const use = document.createElementNS("http://www.w3.org/2000/svg", "use"); use.setAttribute("href", "#" + name); svg.appendChild(use); return svg; }
+function openModal(id) { $(id).showModal(); }
+function closeModal(id) { $(id).close(); }
+function sizeText(n) {
+  if (n < 1024) return n + " B";
+  const u = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024, i = 0;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(v >= 10 ? 0 : 1) + " " + u[i];
+}
+async function api(url, opt) {
+  const res = await fetch(url, Object.assign({ credentials: "same-origin" }, opt || {}));
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch (e) { data = { error: text }; }
+  if (res.status === 401) { $("login").classList.remove("hidden"); $("password").value = ""; throw new Error((data && data.error) || "需要登录"); }
+  if (!res.ok) throw new Error((data && data.error) || res.statusText);
+  return data;
+}
+function joinPath(dir, name) { return dir ? dir + "/" + name : name; }
+async function refresh() {
+  const path = state.path;
+  const [data, sess] = await Promise.all([api("/api/list?path=" + encodeURIComponent(path)), api("/api/session")]);
+  if (state.path !== path) return;
+  state.readOnly = !!data.read_only;
+  state.entries = data.entries || [];
+  state.expiresAt = Date.now() + Math.max(0, sess.ttl_sec) * 1000;
+  $("meta").textContent = sess.root;
+  $("meta").title = sess.root;
+  $("accessMode").textContent = state.readOnly ? "只读访问" : "可读写";
+  for (const id of ["pick", "uploadHint", "mkdir"]) $(id).classList.toggle("hidden", state.readOnly);
+  $("updir").disabled = !state.path;
+  drawCrumbs(); drawRows(); updateTTL();
+}
+function updateTTL() {
+  if (!state.expiresAt) return;
+  const seconds = Math.max(0, Math.ceil((state.expiresAt - Date.now()) / 1000));
+  $("ttlText").textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  if (!seconds) $("sessionHint").textContent = "本次共享已到期，请在 DeepSentry 重新开启";
+}
+function drawCrumbs() {
+  const box = $("crumbs");
+  box.replaceChildren();
+  const parts = state.path ? state.path.split("/") : [];
+  const add = (label, path, first) => {
+    if (!first) {
+      const sep = document.createElement("span");
+      sep.className = "sep";
+      sep.textContent = "›";
+      box.appendChild(sep);
+    }
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.onclick = () => enterDir(path);
+    box.appendChild(b);
+  };
+  add("根目录", "", true);
+  let acc = "";
+  parts.forEach((part) => {
+    acc = acc ? acc + "/" + part : part;
+    const here = acc;
+    add(part, here, false);
+  });
+}
+function enterDir(rel) {
+  state.path = rel; $("search").value = "";
+  refresh().catch((e) => note(e.message, "bad"));
+}
+function drawRows() {
+  const body = $("rows"); body.replaceChildren();
+  const query = $("search").value.toLocaleLowerCase();
+  const entries = state.entries.filter(e => e.name.toLocaleLowerCase().includes(query));
+  const folders = state.entries.filter(e => e.is_dir).length;
+  $("entryCount").textContent = query ? "找到 " + entries.length + " 项 / 共 " + state.entries.length + " 项" : folders + " 个文件夹 · " + (state.entries.length - folders) + " 个文件";
+  if (!entries.length) {
+    const row = body.insertRow(), cell = row.insertCell(); cell.colSpan = 4; cell.className = "empty";
+    const mark = document.createElement("div"); mark.className = "empty-icon"; mark.appendChild(icon("folder"));
+    const title = document.createElement("strong"); title.textContent = query ? "没有找到匹配的文件" : "这个目录还没有文件";
+    const help = document.createElement("p"); help.textContent = query ? "换一个关键词试试。" : state.readOnly ? "此目录当前为空。" : "选择文件或拖放到此处，开始上传。";
+    cell.append(mark, title, help); return;
+  }
+  entries.forEach(entry => {
+    const rel = joinPath(state.path, entry.name), row = document.createElement("tr");
+    row.title = entry.is_dir ? "双击进入" : "双击下载";
+    row.ondblclick = ev => { if (ev.target.closest("button,a,summary")) return; entry.is_dir ? enterDir(rel) : location.assign("/api/download?path=" + encodeURIComponent(rel)); };
+    const name = document.createElement("td"), content = document.createElement("div"), mark = document.createElement("span");
+    name.className = entry.is_dir ? "dir" : ""; content.className = "name-content"; mark.className = "file-symbol"; mark.appendChild(icon(entry.is_dir ? "folder" : "document"));
+    const link = document.createElement(entry.is_dir ? "button" : "a"); link.className = "filename"; link.textContent = entry.name; link.title = entry.name;
+    if (entry.is_dir) { link.type = "button"; link.onclick = () => enterDir(rel); } else { link.href = "/api/download?path=" + encodeURIComponent(rel); }
+    content.append(mark, link); name.appendChild(content);
+    const size = document.createElement("td"); size.className = "size-cell"; size.textContent = entry.is_dir ? "—" : sizeText(entry.size);
+    const mod = document.createElement("td"); mod.className = "date-cell"; mod.textContent = entry.mod ? entry.mod.replace("T", " ").slice(0, 16) : "—";
+    const ops = document.createElement("td"), actions = document.createElement("div"); actions.className = "ops-inner";
+    const download = document.createElement("a"); download.className = "row-download"; download.textContent = entry.is_dir ? "打包" : "下载"; download.href = (entry.is_dir ? "/api/zip?path=" : "/api/download?path=") + encodeURIComponent(rel); actions.appendChild(download);
+    if (!state.readOnly || !entry.is_dir) {
+      const more = document.createElement("details"), summary = document.createElement("summary"), menu = document.createElement("div"); more.className = "more"; summary.textContent = "⋯"; summary.setAttribute("aria-label", "更多操作：" + entry.name); menu.className = "more-menu";
+      const add = (label, fn, destructive) => { const b = textButton(label, () => { more.open = false; fn(); }); if (destructive) b.className = "destructive"; menu.appendChild(b); };
+      if (!entry.is_dir) add("分片下载", () => downloadChunked(rel, entry.size, entry.name).catch(e => { if (e.name !== "AbortError") note(e.message, "bad"); }));
+      if (!state.readOnly) { add("重命名", () => openEdit("rename", rel, entry)); add("移动到…", () => openEdit("move", rel, entry)); add("删除", () => removeEntry(rel, entry), true); }
+      more.append(summary, menu); actions.appendChild(more);
+    }
+    ops.appendChild(actions); row.append(name, size, mod, ops); body.appendChild(row);
+  });
+}
+function textButton(label, onclick) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.onclick = onclick;
+  return button;
+}
+function openEdit(mode, rel, entry) {
+  state.edit = { mode: mode, path: rel };
+  $("editerr").textContent = "";
+  $("edittitle").textContent = mode === "rename" ? "重命名" : "移动";
+  $("editlabel").textContent = mode === "rename" ? "新名称" : "目标文件夹";
+  $("edithelp").textContent = mode === "rename"
+    ? "文件和文件夹都可以改名，仍留在当前目录。"
+    : "填写共享目录里的目标文件夹。留空表示根目录。";
+  $("editvalue").value = mode === "rename" ? entry.name : "";
+  $("editvalue").required = mode === "rename";
+  openModal("editbox");
+  $("editvalue").focus();
+}
+function removeEntry(rel, entry) {
+  state.deletePath = rel;
+  $("deleteName").textContent = "即将删除「" + entry.name + "」。";
+  $("deleteHelp").textContent = entry.is_dir ? "文件夹及其中的内容会一并删除，此操作无法在工作台撤销。" : "此操作无法在工作台撤销，请确认已保留所需文件。";
+  $("deleteerr").textContent = ""; openModal("deletebox");
+}
+async function downloadChunked(rel, size, name) {
+  let writable = null;
+  if (window.showSaveFilePicker) {
+    const handle = await showSaveFilePicker({ suggestedName: name });
+    writable = await handle.createWritable();
+  } else if (size > 256 * 1024 * 1024) {
+    note("这个浏览器不能直接分片写盘。请用「下载」，或 curl -C - 续传。", "bad");
+    return;
+  }
+  const parts = [];
+  let offset = 0;
+  while (offset < size) {
+    const end = Math.min(offset + 8 * 1024 * 1024, size) - 1;
+    const res = await fetch("/api/download?path=" + encodeURIComponent(rel), { headers: { Range: "bytes=" + offset + "-" + end }, credentials: "same-origin" });
+    if (!res.ok && res.status !== 206) throw new Error("下载失败 " + res.status);
+    const buf = await res.arrayBuffer();
+    if (!buf.byteLength) break;
+    if (writable) await writable.write(buf);
+    else parts.push(buf);
+    offset += buf.byteLength;
+    note("已下载 " + sizeText(offset) + " / " + sizeText(size), "ok");
+  }
+  if (writable) await writable.close();
+  else {
+    const blob = new Blob(parts);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = name; a.click();
+    URL.revokeObjectURL(url);
+  }
+  note(name + " 下载完成", "ok");
+}
+async function uploadOne(file, target, signal) {
+  const rel = joinPath(target, file.name);
+  let status = await api("/api/upload?path=" + encodeURIComponent(rel), { signal });
+  let offset = status.size || 0;
+  if (offset > file.size) offset = 0;
+  if (file.size === 0) {
+    const res = await fetch("/api/upload?path=" + encodeURIComponent(rel), {
+      method: "PUT", credentials: "same-origin", signal, headers: { "Content-Range": "bytes */0" }
+    });
+    if (!res.ok) throw new Error("空文件上传失败");
+    return;
+  }
+  while (offset < file.size) {
+    const end = Math.min(offset + CHUNK, file.size) - 1;
+    const res = await fetch("/api/upload?path=" + encodeURIComponent(rel), {
+      method: "PUT", signal,
+      credentials: "same-origin",
+      headers: { "Content-Range": "bytes " + offset + "-" + end + "/" + file.size },
+      body: file.slice(offset, end + 1)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 409) { offset = data.received || 0; continue; }
+    if (!res.ok) throw new Error(data.error || "上传失败");
+    offset = data.received;
+    $("bar").value = file.size ? offset / file.size : 1;
+    $("upstatus").textContent = file.name + "  " + sizeText(offset) + " / " + sizeText(file.size);
+  }
+}
+async function uploadAll(files) {
+  if (!files.length || state.readOnly) return;
+  if (state.uploading) { note("本批文件仍在上传，请完成或取消后再添加。", "bad"); return; }
+  const target = state.path; state.uploading = true; state.uploadAbort = new AbortController();
+  $("pick").disabled = $("pickAlt").disabled = true; $("upline").classList.remove("hidden"); $("bar").value = 0;
+  try {
+    for (const file of files) await uploadOne(file, target, state.uploadAbort.signal);
+    note("文件已上传到「" + (target || "根目录") + "」。", "ok");
+    $("upstatus").textContent = "上传完成"; $("bar").value = 1;
+    await refresh();
+  } catch (e) { note(e.name === "AbortError" ? "已取消本批上传，已接收的部分可在下次选择同一文件时继续。" : e.message, e.name === "AbortError" ? "" : "bad"); $("upstatus").textContent = "上传已停止"; }
+  finally { state.uploading = false; state.uploadAbort = null; $("pick").disabled = $("pickAlt").disabled = false; $("file").value = ""; $("cancelUpload").classList.add("hidden"); }
+}
+$("loginform").onsubmit = async ev => {
+  ev.preventDefault(); const button = ev.target.querySelector("button[type=submit]"); button.disabled = true; $("loginerr").textContent = "";
+  try {
+    const res = await fetch("/api/login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("username").value, password: $("password").value }) });
+    const data = await res.json().catch(() => ({})); if (!res.ok) throw new Error(data.error || "登录失败");
+    $("password").value = ""; $("login").classList.add("hidden"); await refresh();
+  } catch (e) { $("loginerr").textContent = e.message || "连接失败，请检查文件服务是否仍在运行。"; }
+  finally { button.disabled = false; }
+};
+$("pick").onclick = $("pickAlt").onclick = () => { $("cancelUpload").classList.remove("hidden"); $("file").click(); };
+$("file").onchange = () => uploadAll($("file").files);
+const drop = $("drop");
+drop.ondragover = (ev) => { ev.preventDefault(); if (!state.readOnly) drop.classList.add("hot"); };
+drop.ondragleave = () => drop.classList.remove("hot");
+drop.ondrop = (ev) => { ev.preventDefault(); drop.classList.remove("hot"); if (state.readOnly) { note("当前共享为只读，无法上传文件。", "bad"); return; } $("cancelUpload").classList.remove("hidden"); uploadAll(ev.dataTransfer.files); };
+$("zip").onclick = () => { location.href = "/api/zip?path=" + encodeURIComponent(state.path); };
+$("mkdir").onclick = () => {
+  state.edit = { mode: "mkdir", path: state.path }; $("edittitle").textContent = "新建文件夹"; $("editlabel").textContent = "文件夹名称"; $("edithelp").textContent = "将在当前目录创建新文件夹。"; $("editvalue").value = ""; $("editvalue").required = true; $("editerr").textContent = ""; openModal("editbox"); $("editvalue").focus();
+};
+$("logout").onclick = async () => { try { await api("/api/logout", { method: "POST" }); location.reload(); } catch (e) { note(e.message, "bad"); } };
+$("chpass").onclick = () => { $("passerr").textContent = ""; openModal("passbox"); };
+$("passcancel").onclick = () => closeModal("passbox");
+$("passbox").addEventListener("close", () => $("passform").reset());
+$("editcancel").onclick = () => closeModal("editbox");
+$("editform").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const submit = ev.target.querySelector("button[type=submit]"); submit.disabled = true;
+  const edit = state.edit || {};
+  const value = $("editvalue").value.trim();
+  const url = edit.mode === "mkdir" ? "/api/mkdir" : edit.mode === "rename" ? "/api/rename" : "/api/move";
+  const body = edit.mode === "mkdir" ? { path: joinPath(edit.path, value) } : edit.mode === "rename" ? { path: edit.path, name: value } : { path: edit.path, dest: value };
+  try {
+    await api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    closeModal("editbox");
+    note(edit.mode === "mkdir" ? "文件夹已创建" : edit.mode === "rename" ? "已重命名" : "已移动", "ok");
+    await refresh();
+  } catch (e) { $("editerr").textContent = e.message; } finally { submit.disabled = false; }
+};
+$("passform").onsubmit = async ev => {
+  ev.preventDefault(); const submit = ev.target.querySelector("button[type=submit]"); submit.disabled = true; $("passerr").textContent = "";
+  try {
+    const res = await fetch("/api/password", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ current: $("currentpass").value, next: $("nextpass").value }) });
+    const data = await res.json().catch(() => ({})); if (!res.ok) throw new Error(data.error || "口令更新失败");
+    closeModal("passbox"); note("访问口令已更新，请使用新口令登录。", "ok");
+  } catch (e) { $("passerr").textContent = e.message; } finally { submit.disabled = false; }
+};
+$("deletecancel").onclick = () => closeModal("deletebox");
+$("deleteform").onsubmit = async ev => { ev.preventDefault(); try { await api("/api/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: state.deletePath }) }); closeModal("deletebox"); note("已删除所选文件。", "ok"); await refresh(); } catch (e) { $("deleteerr").textContent = e.message; } };
+$("search").oninput = drawRows;
+$("reload").onclick = () => refresh().catch(e => note(e.message, "bad"));
+$("updir").onclick = () => enterDir(state.path.split("/").slice(0, -1).join("/"));
+$("cancelUpload").onclick = () => { if (state.uploadAbort) state.uploadAbort.abort(); };
+document.addEventListener("click", ev => { document.querySelectorAll("details.more[open]").forEach(menu => { if (!menu.contains(ev.target)) menu.open = false; }); });
+setInterval(updateTTL, 1000);
+api("/api/session").then(() => { $("login").classList.add("hidden"); return refresh(); }).catch(() => {});
+
+</script></body></html>

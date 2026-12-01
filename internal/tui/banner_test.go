@@ -13,22 +13,23 @@ import (
 
 func TestRenderWelcomeBannerFitsWidth(t *testing.T) {
 	info := StartupInfo{
-		Version:     "2.0",
-		BuildTime:   "2026-06-26",
-		ModelInfo:   "lmstudio / local-model",
-		ConnInfo:    "Fleet 多目标: 2 台",
-		ConfigPath:  "/opt/deepsentry/config.yaml",
-		ReportPath:  "/opt/deepsentry/reports/report.md",
-		OS:          "Darwin",
-		Arch:        "arm64",
-		Username:    "demo",
-		WorkDir:     "/opt/deepsentry",
-		ModeLine:    "🔌 [模式切换] 本地执行模式",
-		ToolCount:   51,
-		MCPCount:    2,
-		MCPSummary:  "2 个已连接 · fofamap 15 · hx0-hawkeye 51",
-		ChatSummary: "已启用：微信、QQ、企业微信",
-		Tip:         "Tab 聚焦输入框，Enter 发送安全任务",
+		Version:       "2.0",
+		BuildTime:     "2026-06-26",
+		ModelInfo:     "lmstudio / local-model",
+		ConnInfo:      "Fleet 多目标: 2 台",
+		ConfigPath:    "/opt/deepsentry/config.yaml",
+		ReportPath:    "/opt/deepsentry/reports/report.md",
+		OS:            "Darwin",
+		Arch:          "arm64",
+		Username:      "demo",
+		WorkDir:       "/opt/deepsentry",
+		ModeLine:      "🔌 [模式切换] 本地执行模式",
+		ToolCount:     51,
+		MCPCount:      2,
+		MCPSummary:    "2 个已连接 · fofamap 15 · hx0-hawkeye 51",
+		ChatSummary:   "已启用：微信、QQ、企业微信",
+		Tip:           "Tab 聚焦输入框，Enter 发送安全任务",
+		AdaptiveSteps: true,
 	}
 	for _, w := range []int{96, 120, 140} {
 		cw := ChromeContentWidth(w)
@@ -68,9 +69,17 @@ func TestRenderWelcomeBannerFitsWidth(t *testing.T) {
 		if !strings.Contains(plain, "聊天") || !strings.Contains(plain, "已启用：微信、QQ、企业微信") {
 			t.Fatalf("banner should list enabled chat services: %q", plain)
 		}
+		if !strings.Contains(plain, "步数 · 自适应 · 按任务进展调整") {
+			t.Fatalf("banner should show adaptive execution policy: %q", plain)
+		}
 		if !strings.Contains(plain, "目录") || !strings.Contains(plain, "报告") {
 			t.Fatalf("banner should include workdir and report paths: %q", plain)
 		}
+	}
+	info.AdaptiveSteps = false
+	info.MaxSteps = 12
+	if plain := stripANSIForTest(renderWelcomeBanner(info, 120)); !strings.Contains(plain, "步数 · 最多 12 步/任务") {
+		t.Fatalf("banner should show the configured fixed limit: %q", plain)
 	}
 }
 
@@ -98,13 +107,37 @@ func TestBannerAndInputBoxAlign(t *testing.T) {
 func TestCompactWelcomeBannerNeverExceedsNarrowWidth(t *testing.T) {
 	info := StartupInfo{
 		Version: "2.0", ModelInfo: "provider / very-long-model-name", ConnInfo: "Fleet 多目标: 12 台", AwaitGoal: true,
-		Tip: "这是一条很长的使用提示，需要在窄窗口内截断",
+		Tip: "这是一条很长的使用提示，需要在窄窗口内截断", AdaptiveSteps: true,
 	}
 	for _, width := range []int{20, 30, 48, 79} {
 		out := renderWelcomeBanner(info, width)
 		for row, line := range strings.Split(out, "\n") {
 			if got := lipgloss.Width(line); got != width {
 				t.Fatalf("width=%d row=%d got=%d line=%q", width, row, got, stripANSIForTest(line))
+			}
+		}
+		if !strings.Contains(stripANSIForTest(out), "步数 · 自适应") {
+			t.Fatalf("width=%d: compact banner should show the adaptive policy", width)
+		}
+	}
+	info.AdaptiveSteps = false
+	info.MaxSteps = 12
+	if plain := stripANSIForTest(renderWelcomeBanner(info, 48)); !strings.Contains(plain, "步数 · 最多 12 步/任务") {
+		t.Fatalf("compact banner should show the configured fixed limit: %q", plain)
+	}
+}
+
+func TestCompactWelcomeKeepsExplicitLocalRecoveryNotice(t *testing.T) {
+	info := StartupInfo{ConnInfo: "本地模式", Notices: []string{"本次已选择本机模式：Agent 操作当前电脑，串口配置已保留。"}}
+	for _, width := range []int{24, 40, 79} {
+		out := renderWelcomeBanner(info, width)
+		plain := stripANSIForTest(out)
+		if !strings.Contains(plain, "提醒") || !strings.Contains(plain, "本次已选择") {
+			t.Fatalf("local recovery notice missing at %d columns: %s", width, plain)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if lipgloss.Width(line) != width {
+				t.Fatalf("local recovery notice overflow at %d columns", width)
 			}
 		}
 	}
@@ -140,7 +173,8 @@ func TestPadLinesCenteredPutsLogoBelowTop(t *testing.T) {
 		ToolCount: 71, SubAgentCount: 8, SkillCount: 3, NativeTools: true,
 		MCPCount: 2, MCPSummary: "2 个已连接 · fofamap 15 · hx0-hawkeye 51",
 		Tip: "Tab 聚焦输入框", AwaitGoal: true, StartedAt: "2026-09-03 14:56:02",
-		Notices: []string{"定时任务调度已启用"},
+		SchedulerEnabled: true,
+		Notices:          []string{"计划模式已开启"},
 	}
 	plain := stripANSIForTest(renderWelcomeBanner(info, 120))
 	rows := strings.Split(plain, "\n")
@@ -156,6 +190,9 @@ func TestPadLinesCenteredPutsLogoBelowTop(t *testing.T) {
 	}
 	if !strings.Contains(plain, "Hx0 Studio") || !strings.Contains(plain, "官网 · https://hx0studio.com/") {
 		t.Fatalf("left column should show Hx0 Studio and 官网 URL:\n%s", plain)
+	}
+	if !strings.Contains(plain, "提示 · /settings 改设置 · /schedule 看定时任务") || !strings.Contains(plain, "提醒 · 计划模式已开启") {
+		t.Fatalf("welcome banner should show commands and the startup notice:\n%s", plain)
 	}
 	for name, span := range map[string][2]int{
 		"left":  {leftFirst, leftLast},
@@ -227,18 +264,15 @@ func TestRobotLogoSymmetric(t *testing.T) {
 }
 
 func TestRandomUsageTipStablePool(t *testing.T) {
-	if len(bannerTips) < 120 {
+	if len(bannerTips) < 60 {
 		t.Fatalf("expected a rich tip pool, got %d", len(bannerTips))
 	}
 	joined := strings.Join(bannerTips, "\n")
 	for _, feature := range []string{
-		"ctx=", "64K、128K", "context_window_tokens", "tool_catalog", "config_manage",
-		"fleet_inventory", "parallel_tasks", "核心线索", "schedule_task", "headless_browser",
-		"pcap_analyze", "db_config_audit", "MCP", "Native Tool schema", "checkpoint",
-		"zip_password_recover", "fofa_rules", "bilibili-play", "ssh_legacy_compat",
-		"nuclei_plan", "mcp_server_configs", "⌘V", "Ctrl+A", "生成报告",
-		"inspection_run", "重启会话", "kind=inspection", "captcha_assist",
-		".evidence.jsonl", "允许本次", "reply_text", "--computer-check", "computer_use",
+		"/settings", "正则映射", "本地小模型", "本机还原", "暂停任务",
+		"/mode", "/restart", "/console --list", "Ctrl+]", "/model list",
+		"/cost", "/context", "/compact", "--batch -y", ".evidence.jsonl",
+		"checkpoint", "MCP", "Fleet", "reply_text", "--computer-check", "⌘V",
 	} {
 		if !strings.Contains(joined, feature) {
 			t.Fatalf("tip pool missing latest capability %q", feature)

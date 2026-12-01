@@ -22,10 +22,10 @@ type DirEntry struct {
 
 // WriteTargetFile 写入目标文件（本地、远程 SFTP 或 FTP STOR）
 func WriteTargetFile(path string, content []byte) error {
-	if Current == nil {
+	if Active() == nil {
 		return fmt.Errorf("执行器未初始化")
 	}
-	return WriteFileWithExecutor(Current, path, content)
+	return WriteFileWithExecutor(Active(), path, content)
 }
 
 func WriteFileWithExecutor(ex Executor, path string, content []byte) error {
@@ -104,10 +104,10 @@ func (s *SSHExecutor) writeTargetFile(path string, content []byte) error {
 
 // ReadTargetEntries 列出目标目录
 func ReadTargetEntries(path string) ([]DirEntry, error) {
-	if Current == nil {
+	if Active() == nil {
 		return nil, fmt.Errorf("执行器未初始化")
 	}
-	return ReadEntriesWithExecutor(Current, path)
+	return ReadEntriesWithExecutor(Active(), path)
 }
 
 func ReadEntriesWithExecutor(ex Executor, path string) ([]DirEntry, error) {
@@ -219,10 +219,10 @@ func parseLsOutput(out string) []DirEntry {
 
 // GrepTargetFile 在目标文件中搜索（Go 原生，不依赖 grep 命令）
 func GrepTargetFile(path, pattern string, maxLines int) (string, error) {
-	if Current == nil {
+	if Active() == nil {
 		return "", fmt.Errorf("执行器未初始化")
 	}
-	return GrepFileWithExecutor(Current, path, pattern, maxLines)
+	return GrepFileWithExecutor(Active(), path, pattern, maxLines)
 }
 
 func GrepFileWithExecutor(ex Executor, path, pattern string, maxLines int) (string, error) {
@@ -281,10 +281,10 @@ func CurrentModeOf(ex Executor) string {
 
 // GlobTarget 在目标文件系统上 glob 匹配（** 支持有限：仅单段 * 与 **）
 func GlobTarget(root, pattern string, maxResults int) ([]string, error) {
-	if Current == nil {
+	if Active() == nil {
 		return nil, fmt.Errorf("执行器未初始化")
 	}
-	return GlobTargetWithExecutor(Current, root, pattern, maxResults)
+	return GlobTargetWithExecutor(Active(), root, pattern, maxResults)
 }
 
 func GlobTargetWithExecutor(ex Executor, root, pattern string, maxResults int) ([]string, error) {
@@ -387,13 +387,13 @@ func globRemoteWalk(ex Executor, dir, pattern string, matches *[]string, max, de
 
 // ReadTargetFileLimited 带大小限制的读取
 func ReadTargetFileLimited(path string, limit int64) ([]byte, error) {
-	if Current == nil {
+	if Active() == nil {
 		return nil, fmt.Errorf("执行器未初始化")
 	}
 	if limit <= 0 {
 		limit = maxReadSize
 	}
-	data, err := Current.ReadTargetFile(path)
+	data, err := Active().ReadTargetFile(path)
 	if err != nil {
 		return nil, err
 	}

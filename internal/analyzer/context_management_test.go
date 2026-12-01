@@ -21,6 +21,9 @@ func longHistoryForTest() []Message {
 }
 
 func TestManageHistoryContextPreservesGoalPinnedCluesAndRecentTail(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	history := longHistoryForTest()
 	history = append(history[:4], append([]Message{{Role: "user", Content: "补充：只读排查，不要修改目标文件"}}, history[4:]...)...)
 	last := history[len(history)-1].Content
@@ -210,6 +213,31 @@ func TestPruneOldToolOutputsSkipsSummaryWhenItFits(t *testing.T) {
 	}
 	if strings.Contains(joined, "OLD-DROP") {
 		t.Fatal("old tool output survived pruning")
+	}
+}
+
+func TestSummaryKeepsGoalSkillsAndRecordReferences(t *testing.T) {
+	history := historyThatStillExceedsAfterPrune()
+	history = append(history[:1], append([]Message{{
+		Role: "tool", Name: "load_skill",
+		Content: "已加载 Skill [web-inspect]\nSECRET-PLAYBOOK " + strings.Repeat("playbook ", 80),
+	}}, history[1:]...)...)
+	compacted, err := ManageHistoryContextWithOptions(&history, ContextManageOptions{
+		Summarize: func(context.Context, []Message) (string, error) {
+			return "只有摘要，故意不提技能和文件。", nil
+		},
+	})
+	if err != nil || !compacted {
+		t.Fatalf("compacted=%v err=%v", compacted, err)
+	}
+	envelope := history[0].Content
+	for _, want := range []string{"【原始用户目标】", "GOAL-STAY", "【已加载 Skill】", "web-inspect", "【原始记录引用】", "/tmp/sessions/output_step1.txt", "sha256=abc"} {
+		if !strings.Contains(envelope, want) {
+			t.Fatalf("summary envelope lost %q:\n%s", want, envelope)
+		}
+	}
+	if strings.Contains(envelope, "SECRET-PLAYBOOK") {
+		t.Fatal("skill budget kept the playbook body")
 	}
 }
 

@@ -100,10 +100,38 @@ func (a LegacyToolAdapter) Info(_ context.Context) (ToolInfo, error) {
 		InputSchema:    schema,
 		RiskLevel:      legacy.RiskLevel,
 		Perspective:    legacy.Perspective,
-		Idempotent:     legacy.RiskLevel == legacytools.RiskLow,
+		Idempotent:     legacy.Effect == legacytools.EffectRead,
 		ConcurrencyKey: concurrencyKey,
 		Timeout:        a.Timeout,
 	}, nil
+}
+
+func (a LegacyToolAdapter) InfoForCall(ctx context.Context, arguments json.RawMessage) (ToolInfo, error) {
+	info, err := a.Info(ctx)
+	if err != nil {
+		return info, err
+	}
+	var raw map[string]json.RawMessage
+	if len(arguments) > 0 {
+		if err = json.Unmarshal(arguments, &raw); err != nil {
+			return info, err
+		}
+	}
+	args := make(map[string]string, len(raw))
+	for key, value := range raw {
+		var text string
+		if json.Unmarshal(value, &text) == nil {
+			args[key] = text
+		} else {
+			args[key] = string(value)
+		}
+	}
+	policy := legacytools.PolicyForCall(a.Name, args)
+	info.Idempotent = policy.ReadOnly && policy.Idempotent
+	if policy.Resource != "" {
+		info.ConcurrencyKey = policy.Resource
+	}
+	return info, nil
 }
 
 func (a LegacyToolAdapter) Invoke(ctx context.Context, arguments json.RawMessage) (ToolResult, error) {
@@ -193,6 +221,10 @@ func (e *ToolExecutor) ExecuteBatch(ctx context.Context, calls []ToolCall) []Bat
 	keyTails := make(map[string]<-chan struct{})
 	run := func(index int, concurrent bool) {
 		call := calls[index]
+		if err := ctx.Err(); err != nil {
+			results[index] = BatchResult{Call: call, Err: err}
+			return
+		}
 		item, ok := e.Registry.Get(call.Name)
 		if !ok {
 			results[index] = BatchResult{Call: call, Err: fmt.Errorf("unknown tool %q", call.Name)}
@@ -206,6 +238,10 @@ func (e *ToolExecutor) ExecuteBatch(ctx context.Context, calls []ToolCall) []Bat
 				results[index] = BatchResult{Call: call, Err: ctx.Err()}
 				return
 			}
+		}
+		if err := ctx.Err(); err != nil {
+			results[index] = BatchResult{Call: call, Err: err}
+			return
 		}
 		started := time.Now()
 		e.emit(ctx, RunEvent{Kind: EventToolStart, ToolCallID: call.ID, ToolName: call.Name})
@@ -226,6 +262,11 @@ func (e *ToolExecutor) ExecuteBatch(ctx context.Context, calls []ToolCall) []Bat
 			continue
 		}
 		info, err := item.Info(ctx)
+		if scoped, ok := item.(interface {
+			InfoForCall(context.Context, json.RawMessage) (ToolInfo, error)
+		}); ok {
+			info, err = scoped.InfoForCall(ctx, call.Arguments)
+		}
 		if err != nil || !info.Idempotent || info.RiskLevel != legacytools.RiskLow {
 			wg.Wait()
 			run(index, false)

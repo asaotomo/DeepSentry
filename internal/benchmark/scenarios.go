@@ -369,7 +369,7 @@ func runLocalPing(ctx *Context) Result {
 
 func runRemoteShell(ctx *Context) Result {
 	start := time.Now()
-	out, err := executor.Current.Run("cat /etc/os-release | head -1")
+	out, err := executor.Active().Run("cat /etc/os-release | head -1")
 	lat := time.Since(start)
 	passed := err == nil && strings.Contains(out, "NAME=")
 	score := 0.0
@@ -469,7 +469,7 @@ func runAgentDirectAction(actionType harness.ActionType, fields map[string]strin
 	if p, ok := fields["glob_pattern"]; ok {
 		action.GlobPattern = p
 	}
-	stepCtx := &harness.StepContext{State: agent.State, SysCtx: collector.GetSystemContext(), Executor: executor.Current}
+	stepCtx := &harness.StepContext{State: agent.State, SysCtx: collector.GetSystemContext(), Executor: executor.Active()}
 	res, err := agent.HandleAction(stepCtx, action)
 	lat := time.Since(start)
 	if res == nil {
@@ -503,7 +503,7 @@ func runLinkageDualPerspective(ctx *Context) Result {
 
 func runLinkageLocalRemote(ctx *Context) Result {
 	start := time.Now()
-	localOut, localErr := executor.Current.Run("local_run echo LINK_OK")
+	localOut, localErr := executor.Active().Run("local_run echo LINK_OK")
 	remoteOut, _, remoteErr := tools.Run("mem_info", nil, false)
 	lat := time.Since(start)
 	passed := localErr == nil && remoteErr == nil && strings.Contains(localOut, "LINK_OK") && strings.Contains(remoteOut, "Mem")
@@ -664,7 +664,7 @@ func runAgentTaskOnce(userGoal string, maxSteps int) (steps int, finished bool, 
 			lastOutput.WriteString(":" + action.ToolName)
 		}
 		lastOutput.WriteString("|")
-		stepCtx := &harness.StepContext{State: agent.State, SysCtx: sysCtx, BatchMode: true, StepNum: steps + 1, Executor: executor.Current}
+		stepCtx := &harness.StepContext{State: agent.State, SysCtx: sysCtx, BatchMode: true, StepNum: steps + 1, Executor: executor.Active()}
 		result, err := agent.HandleAction(stepCtx, &action)
 		if err != nil {
 			lastOutput.WriteString("err:" + err.Error())

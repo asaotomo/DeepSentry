@@ -48,12 +48,37 @@ func parseHexIPPort(hexAddr string) (string, int, error) {
 	if len(parts) != 2 {
 		return "", 0, fmt.Errorf("invalid addr: %s", hexAddr)
 	}
-	ip := parseHexIPv4LE(parts[0])
+	ip, err := parseProcHexIP(parts[0])
+	if err != nil {
+		return "", 0, err
+	}
 	port64, err := strconv.ParseUint(parts[1], 16, 16)
 	if err != nil {
 		return "", 0, err
 	}
 	return ip, int(port64), nil
+}
+
+func parseProcHexIP(hex string) (string, error) {
+	hex = strings.TrimSpace(hex)
+	if len(hex) <= 8 {
+		return parseHexIPv4LE(hex), nil
+	}
+	if len(hex) != 32 {
+		return "", fmt.Errorf("invalid ip hex: %s", hex)
+	}
+	raw := make([]byte, 16)
+	for i := 0; i < 4; i++ {
+		word := hex[i*8 : (i+1)*8]
+		for j := 0; j < 4; j++ {
+			v, err := strconv.ParseUint(word[(3-j)*2:(4-j)*2], 16, 8)
+			if err != nil {
+				return "", err
+			}
+			raw[i*4+j] = byte(v)
+		}
+	}
+	return net.IP(raw).String(), nil
 }
 
 func parseHexIPv4LE(hex string) string {
@@ -116,26 +141,36 @@ func formatSocket(e socketEntry) string {
 }
 
 func (rt Runtime) readProcNetTCP() ([]socketEntry, error) {
-	data, err := rt.readTarget("/proc/net/tcp")
-	if err != nil {
-		return nil, err
-	}
-	return parseProcNet(string(data), "tcp")
+	return rt.readProcFamily("/proc/net/tcp", "/proc/net/tcp6", "tcp")
 }
 
 func (rt Runtime) readProcNetUDP() ([]socketEntry, error) {
-	data, err := rt.readTarget("/proc/net/udp")
-	if err != nil {
-		return nil, err
-	}
-	entries, err := parseProcNet(string(data), "udp")
-	if err != nil {
-		return nil, err
-	}
+	entries, err := rt.readProcFamily("/proc/net/udp", "/proc/net/udp6", "udp")
 	for i := range entries {
 		entries[i].State = "UDP"
 	}
-	return entries, nil
+	return entries, err
+}
+
+func (rt Runtime) readProcFamily(v4Path, v6Path, proto string) ([]socketEntry, error) {
+	var all []socketEntry
+	misses := 0
+	for _, item := range []struct{ path, proto string }{{v4Path, proto}, {v6Path, proto + "6"}} {
+		data, err := rt.readTarget(item.path)
+		if err != nil {
+			misses++
+			continue
+		}
+		entries, err := parseProcNet(string(data), item.proto)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, entries...)
+	}
+	if misses == 2 {
+		return nil, fmt.Errorf("无法读取 %s", v4Path)
+	}
+	return all, nil
 }
 
 func (rt Runtime) readAllSockets() ([]socketEntry, error) {

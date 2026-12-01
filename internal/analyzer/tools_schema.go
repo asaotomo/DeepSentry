@@ -144,6 +144,11 @@ func agentToolDefinitionsForContext(limit int, contextText string, pinned []stri
 			},
 		},
 	})
+	if tool, ok := deepsentrytools.Get("settings_apply"); ok && tool.Enabled {
+		definitions = append(definitions, ToolDefinition{Type: "function", Function: FunctionDef{
+			Name: "settings_apply", Description: tool.Description, Parameters: deepsentrytools.JSONSchema("settings_apply"),
+		}})
+	}
 	catalog := mcp.Global().ListTools()
 	// A deferred subset may omit the proprietary tools that establish an
 	// aliased server's identity. Verify its signature against the full snapshot.
@@ -157,7 +162,14 @@ func agentToolDefinitionsForContext(limit int, contextText string, pinned []stri
 			mcpTools = mcpTools[:maxAnalyzerInt(0, limit-builtInLimit)]
 		}
 	}
-	names := selectNativeToolNamesWithPinned(deepsentrytools.ListNames(), builtInLimit, contextText, pinned)
+	candidates := deepsentrytools.ListNames()
+	filtered := make([]string, 0, len(candidates))
+	for _, name := range candidates {
+		if name != "settings_apply" {
+			filtered = append(filtered, name)
+		}
+	}
+	names := selectNativeToolNamesWithPinned(filtered, builtInLimit, contextText, pinned)
 	for _, name := range names {
 		tool, ok := deepsentrytools.Get(name)
 		if !ok {
@@ -211,8 +223,8 @@ func agentToolDefinitionsForContext(limit int, contextText string, pinned []stri
 	return definitions
 }
 
-// alwaysVisibleNativeSchemaCount is agent_action + tool_catalog + skill.
-const alwaysVisibleNativeSchemaCount = 3
+// alwaysVisibleNativeSchemaCount is agent_action + tool_catalog + skill + settings_apply.
+const alwaysVisibleNativeSchemaCount = 4
 
 func alwaysVisibleNativeTool(name string) bool {
 	switch strings.TrimSpace(name) {
@@ -554,8 +566,7 @@ func selectNativeToolNamesWithPinned(names []string, limit int, contextText stri
 	return selected
 }
 
-// SelfConfigIntent recognizes product settings without routing ordinary server
-// configuration tasks to the controller's own config file.
+// SelfConfigIntent recognizes product configuration without routing ordinary server tasks to it.
 func SelfConfigIntent(query string) bool {
 	query = strings.ToLower(query)
 	for _, marker := range []string{

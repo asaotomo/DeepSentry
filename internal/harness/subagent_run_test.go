@@ -4,6 +4,7 @@ import (
 	"ai-edr/internal/analyzer"
 	"ai-edr/internal/collector"
 	"ai-edr/internal/config"
+	"ai-edr/internal/executor"
 	"ai-edr/internal/harness/subagent"
 	"ai-edr/internal/memory"
 	"ai-edr/internal/skills"
@@ -18,8 +19,19 @@ func TestSubAgentsShareBoundedCoreClueBoardAcrossRuns(t *testing.T) {
 	parent := &DeepAgent{State: NewAgentState(t.TempDir()), SessionID: "session_test"}
 	spec := subagent.Spec{Name: "worker", SystemPrompt: "test", MaxSteps: 2}
 	producer := NewSubAgentRunner(parent)
-	producer.StepFn = func(analyzer.StepOptions) (analyzer.AgentResponse, error) {
-		return analyzer.AgentResponse{Action: string(ActionFinish), FinalReport: "关键结论：已验证攻击源 203.0.113.9"}, nil
+	producer.Executor = &executor.LocalExecutor{}
+	evidence := filepath.Join(parent.State.WorkspaceDir, "auth.log")
+	if err := os.WriteFile(evidence, []byte("source_ip=203.0.113.9"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	producerSteps := 0
+	producer.StepFn = func(_ analyzer.StepOptions) (analyzer.AgentResponse, error) {
+		producerSteps++
+		if producerSteps == 1 {
+			return analyzer.AgentResponse{Action: string(ActionReadFile), Path: evidence}, nil
+		}
+
+		return analyzer.AgentResponse{Action: string(ActionFinish), FinalReport: "关键结论：已验证攻击源 203.0.113.9\n证据: /tmp/auth.log\n不确定项: 无"}, nil
 	}
 	if _, err := producer.Run(spec, "确认攻击源", collector.SystemContext{}, false); err != nil {
 		t.Fatal(err)
@@ -29,13 +41,27 @@ func TestSubAgentsShareBoundedCoreClueBoardAcrossRuns(t *testing.T) {
 	seen := false
 	consumer.StepFn = func(opts analyzer.StepOptions) (analyzer.AgentResponse, error) {
 		seen = strings.Contains(opts.ExtraPrompt, "203.0.113.9")
-		return analyzer.AgentResponse{Action: string(ActionFinish), FinalReport: "任务状态：完成"}, nil
+		return analyzer.AgentResponse{Action: string(ActionFinish), FinalReport: "任务状态：完成\n证据: /tmp/auth.log\n不确定项: 无"}, nil
 	}
 	if _, err := consumer.Run(spec, "关联后续证据", collector.SystemContext{}, false); err != nil {
 		t.Fatal(err)
 	}
 	if !seen {
 		t.Fatal("consumer sub-agent did not receive producer's core clue")
+	}
+}
+
+func TestSubAgentHandoffAloneDoesNotCreateSharedEvidence(t *testing.T) {
+	parent := &DeepAgent{State: NewAgentState(t.TempDir()), SessionID: "unverified_handoff"}
+	runner := NewSubAgentRunner(parent)
+	runner.StepFn = func(analyzer.StepOptions) (analyzer.AgentResponse, error) {
+		return analyzer.AgentResponse{Action: string(ActionFinish), FinalReport: "任务状态：完成\n结论：来源 198.51.100.91\n证据：/fabricated/auth.log\n不确定项：无"}, nil
+	}
+	if _, err := runner.Run(subagent.Spec{Name: "worker", MaxSteps: 2}, "分析交接", collector.SystemContext{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(parent.State.CoreCluesSnapshot()) != 0 {
+		t.Fatal("model handoff was promoted to independently observed facts")
 	}
 }
 
@@ -132,14 +158,28 @@ func TestConcurrentSubAgentReadsPeerClueOnNextTurn(t *testing.T) {
 			<-producerDone
 			return analyzer.AgentResponse{}, nil
 		}
-		seen <- strings.Contains(opts.ExtraPrompt, "203.0.113.77")
-		return analyzer.AgentResponse{Action: string(ActionFinish), FinalReport: "任务状态：完成"}, nil
+		select {
+		case seen <- strings.Contains(opts.ExtraPrompt, "203.0.113.77"):
+		default:
+		}
+		return analyzer.AgentResponse{Action: string(ActionFinish), FinalReport: "任务状态：完成\n证据: /tmp/auth.log\n不确定项: 无"}, nil
 	}
 
 	producer := NewSubAgentRunner(parent)
+	producer.Executor = &executor.LocalExecutor{}
+	evidence := filepath.Join(parent.State.WorkspaceDir, "auth.log")
+	if err := os.WriteFile(evidence, []byte("source_ip=203.0.113.77"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	producerSteps := 0
 	producer.StepFn = func(analyzer.StepOptions) (analyzer.AgentResponse, error) {
 		<-consumerStarted
-		return analyzer.AgentResponse{Action: string(ActionFinish), FinalReport: "关键结论：已验证横向来源 203.0.113.77"}, nil
+		producerSteps++
+		if producerSteps == 1 {
+			return analyzer.AgentResponse{Action: string(ActionReadFile), Path: evidence}, nil
+		}
+
+		return analyzer.AgentResponse{Action: string(ActionFinish), FinalReport: "关键结论：已验证横向来源 203.0.113.77\n证据: /tmp/auth.log\n不确定项: 无"}, nil
 	}
 
 	var wg sync.WaitGroup

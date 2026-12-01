@@ -272,9 +272,6 @@ func (a *DeepAgent) resumePendingSubAgents(cfg RunLoopConfig, ui UISink, step in
 		ui.Emit(UIEvent{Kind: EventSubAgentResult, Message: spec.Name + " 恢复完成", Detail: out})
 		*cfg.History = append(*cfg.History, analyzer.Message{Role: "user", Content: fmt.Sprintf("子 Agent [%s] 从 checkpoint 恢复后的结果：\n%s", spec.Name, out), Synthetic: true})
 		a.deliveredSubAgents.Store(meta.Key, struct{}{})
-		if a.State != nil {
-			a.State.ObserveCoreClues(out, "subagent/"+spec.Name)
-		}
 		resumedAny = true
 		if shouldStop(cfg.Stop) {
 			break

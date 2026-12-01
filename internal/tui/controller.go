@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"ai-edr/internal/analyzer"
+	"ai-edr/internal/executor"
 	"ai-edr/internal/harness"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -14,21 +15,21 @@ import (
 
 // SessionController 驱动 Agent 循环（Claude Code 式多轮追问）
 type SessionController struct {
-	cfg                  SessionConfig
-	sink                 *ChannelSink
-	mu                   sync.Mutex
-	confirmMu            sync.Mutex
-	sessionApprovals     map[string]string
-	allowAllSession      bool
-	sudoMu               sync.Mutex
-	running              bool
-	turn                 int
-	program              *tea.Program
-	stopCh               chan struct{}
-	stopped              bool
-	pendingInterruptText string
-	pendingInterruptImgs []analyzer.ImageAttachment
-	cachedStats          SessionStats
+	cfg               SessionConfig
+	connectionAuth    executor.ConsoleAuthPrompt
+	sink              *ChannelSink
+	mu                sync.Mutex
+	confirmMu         sync.Mutex
+	sessionApprovals  map[string]string
+	allowAllSession   bool
+	sudoMu            sync.Mutex
+	running           bool
+	turn              int
+	program           *tea.Program
+	stopCh            chan struct{}
+	stopped           bool
+	pendingInterrupts []analyzer.Message
+	cachedStats       SessionStats
 }
 
 type SessionStats struct {
@@ -156,26 +157,30 @@ func (c *SessionController) clearSessionApprovals() {
 	c.confirmMu.Unlock()
 }
 
-func (c *SessionController) RequestStop() {
+func (c *SessionController) RequestStop() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	dropped := len(c.pendingInterrupts)
+	c.pendingInterrupts = nil
 	if c.stopped {
-		return
+		return dropped
 	}
 	if c.stopCh != nil {
 		close(c.stopCh)
 	}
 	c.stopped = true
+	return dropped
 }
 
 func (c *SessionController) InterruptWithInput(text string) bool {
-	return c.InterruptWithAttachments(text, nil)
+	ok, _ := c.InterruptWithAttachments(text, nil)
+	return ok
 }
 
-func (c *SessionController) InterruptWithAttachments(text string, attachments []analyzer.ImageAttachment) bool {
+func (c *SessionController) InterruptWithAttachments(text string, attachments []analyzer.ImageAttachment) (bool, int) {
 	text = trimInput(text)
 	if text == "" && len(attachments) == 0 {
-		return false
+		return false, 0
 	}
 	if text == "" {
 		text = "请分析所附图片，并结合当前任务继续。"
@@ -183,19 +188,22 @@ func (c *SessionController) InterruptWithAttachments(text string, attachments []
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.running {
-		return false
+		return false, 0
 	}
-	// Do not append to History while RunLoop is using it. Queue the rewrite and
-	// commit it after the current run acknowledges stop, then start the next run.
-	c.pendingInterruptText = text
-	c.pendingInterruptImgs = append([]analyzer.ImageAttachment(nil), attachments...)
+	// Do not append to History while RunLoop is using it. Queue in arrival
+	// order and commit only after the current run acknowledges stop.
+	c.pendingInterrupts = append(c.pendingInterrupts, analyzer.Message{
+		Role: "user", Content: "【用户中途打断/改写目标】" + text,
+		Attachments: append([]analyzer.ImageAttachment(nil), attachments...),
+	})
+	position := len(c.pendingInterrupts)
 	if !c.stopped {
 		if c.stopCh != nil {
 			close(c.stopCh)
 		}
 		c.stopped = true
 	}
-	return true
+	return true, position
 }
 
 // beginRun 在后台启动 Agent（禁止在 Update 内 program.Send，由调用方通过 tea.Cmd 触发 UI 状态）
@@ -209,58 +217,74 @@ func (c *SessionController) beginRun() bool {
 	c.running = true
 	c.stopCh = make(chan struct{})
 	c.stopped = false
+	var stop <-chan struct{} = c.stopCh
 	c.mu.Unlock()
 
 	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				msg := fmt.Sprintf("⚠️  Agent 异常: %v", r)
+		for {
+			c.runTurn(stop)
+			next, applied := c.completeTurn()
+			if next != nil {
+				stop = next
 				if c.program != nil {
-					c.program.Send(uiEventMsg(harness.UIEvent{Kind: harness.EventError, Message: msg}))
+					c.program.Send(agentStartMsg{followUp: true, applied: applied})
 				}
-				_ = debug.Stack()
-			}
-			c.mu.Lock()
-			c.running = false
-			interruptText := c.pendingInterruptText
-			interruptImages := append([]analyzer.ImageAttachment(nil), c.pendingInterruptImgs...)
-			c.pendingInterruptText = ""
-			c.pendingInterruptImgs = nil
-			if interruptText != "" && c.cfg.History != nil {
-				*c.cfg.History = append(*c.cfg.History, analyzer.Message{Role: "user", Content: "【用户中途打断/改写目标】" + interruptText, Attachments: interruptImages})
-			}
-			c.refreshStatsLocked()
-			c.mu.Unlock()
-			if interruptText != "" && c.beginRun() {
-				if c.program != nil {
-					c.program.Send(agentStartMsg{followUp: true})
-				}
-				return
+				continue
 			}
 			if c.program != nil {
 				c.program.Send(agentDoneMsg{})
 			}
-		}()
-
-		c.cfg.Agent.RunLoop(harness.RunLoopConfig{
-			SysCtx:           c.cfg.SysCtx,
-			History:          c.cfg.History,
-			Reporter:         c.cfg.Reporter,
-			ReportPath:       c.cfg.ReportPath,
-			BatchMode:        c.cfg.BatchMode,
-			MaxSteps:         c.cfg.MaxSteps,
-			SubAgentMaxSteps: c.cfg.SubAgentMaxSteps,
-			MultiTurn:        c.cfg.MultiTurn,
-			PlanMode:         c.cfg.PlanMode,
-			CompetitionMode:  c.cfg.CompetitionMode,
-			ConfirmFn:        c.confirmFn,
-			AwaitUserFn:      c.awaitUserFn,
-			SudoAuthFn:       c.sudoAuthFn,
-			UI:               c.sink,
-			Stop:             c.stopCh,
-		})
+			return
+		}
 	}()
 	return true
+}
+
+// completeTurn commits queued inputs only after the previous run releases History.
+// Keep running true across the handoff so a concurrent input joins the next turn.
+func (c *SessionController) completeTurn() (<-chan struct{}, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pending := c.pendingInterrupts
+	c.pendingInterrupts = nil
+	if len(pending) == 0 || c.cfg.History == nil {
+		c.running = false
+		c.refreshStatsLocked()
+		return nil, 0
+	}
+	*c.cfg.History = append(*c.cfg.History, pending...)
+	c.refreshStatsLocked()
+	c.stopCh = make(chan struct{})
+	c.stopped = false
+	return c.stopCh, len(pending)
+}
+
+func (c *SessionController) runTurn(stop <-chan struct{}) {
+	defer func() {
+		if r := recover(); r != nil {
+			if c.program != nil {
+				c.program.Send(uiEventMsg(harness.UIEvent{Kind: harness.EventError, Message: fmt.Sprintf("⚠️  Agent 异常: %v", r)}))
+			}
+			_ = debug.Stack()
+		}
+	}()
+	c.cfg.Agent.RunLoop(harness.RunLoopConfig{
+		SysCtx:           c.cfg.SysCtx,
+		History:          c.cfg.History,
+		Reporter:         c.cfg.Reporter,
+		ReportPath:       c.cfg.ReportPath,
+		BatchMode:        c.cfg.BatchMode,
+		MaxSteps:         c.cfg.MaxSteps,
+		SubAgentMaxSteps: c.cfg.SubAgentMaxSteps,
+		MultiTurn:        c.cfg.MultiTurn,
+		PlanMode:         c.cfg.PlanMode,
+		CompetitionMode:  c.cfg.CompetitionMode,
+		ConfirmFn:        c.confirmFn,
+		AwaitUserFn:      c.awaitUserFn,
+		SudoAuthFn:       c.sudoAuthFn,
+		UI:               c.sink,
+		Stop:             stop,
+	})
 }
 
 func (c *SessionController) awaitUserFn(action *harness.AgentAction) (string, bool) {
@@ -360,8 +384,7 @@ func (c *SessionController) StartNewSession(goal string) (string, bool, error) {
 		*c.cfg.History = nil
 	}
 	c.turn = 0
-	c.pendingInterruptText = ""
-	c.pendingInterruptImgs = nil
+	c.pendingInterrupts = nil
 	c.refreshStatsLocked()
 	c.stopped = false
 	c.stopCh = make(chan struct{})
@@ -414,8 +437,7 @@ func (c *SessionController) ResumeSession(sessionID, supplement string) (int, er
 	}
 	*c.cfg.History = history
 	c.turn = 0
-	c.pendingInterruptText = ""
-	c.pendingInterruptImgs = nil
+	c.pendingInterrupts = nil
 	c.refreshStatsLocked()
 	c.stopped = false
 	c.stopCh = make(chan struct{})

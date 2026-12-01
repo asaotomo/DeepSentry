@@ -9,11 +9,169 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"ai-edr/internal/config"
+	"ai-edr/internal/modelservice"
 )
+
+func TestAnthropicMessagesAppliesTheLiveOutputLimit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body anthropicRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Path != "/v1/messages" || body.MaxTokens != 3_000 {
+			t.Errorf("Messages path and max_tokens = %s and %d", r.URL.Path, body.MaxTokens)
+		}
+		fmt.Fprint(w, `{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+	}))
+	t.Cleanup(server.Close)
+	cfg := config.Config{Provider: "anthropic", ApiURL: server.URL + "/v1/messages", ModelName: "claude-sonnet-5"}
+	cfg.ApplyPrimaryCatalogModel(modelservice.Model{ID: cfg.ModelName, MaxOutputTokens: 3_000})
+	for _, pinned := range []int{0, 8_192} {
+		cfg.ReservedOutputTokens = pinned
+		result, err := callAnthropic(t.Context(), cfg, []Message{{Role: "user", Content: "fixture"}}, false)
+		if err != nil || result.Content != "ok" {
+			t.Fatalf("Messages result = %+v, error = %v", result, err)
+		}
+	}
+}
+
+func TestOperatorQuestionRespectsLowerExplicitOutputLimit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body responsesRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.MaxOutputTokens != 1_500 {
+			t.Errorf("operator request sent max_output_tokens = %d", body.MaxOutputTokens)
+		}
+		fmt.Fprint(w, `{"status":"completed","output_text":"ok"}`)
+	}))
+	t.Cleanup(server.Close)
+	cfg := config.Config{Provider: "openai", ApiURL: server.URL + "/v1/responses", APIProtocol: config.ProtocolOpenAIResponses, ModelName: "gpt-6.2-astra", ReservedOutputTokens: 1_500}
+	cfg.ApplyPrimaryCatalogModel(modelservice.Model{ID: cfg.ModelName, MaxOutputTokens: 3_000})
+	result, err := CompleteOperatorRequest(t.Context(), cfg, "fixture", "hi", 8_192)
+	if err != nil || result != "ok" {
+		t.Fatalf("operator question result = %q, error = %v", result, err)
+	}
+}
+
+func TestOperatorDecisionRetriesSameEndpointWithoutUnsupportedFormat(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Model          string
+			ResponseFormat json.RawMessage `json:"response_format"`
+			Tools          []json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Model != "fixture" || len(input.Tools) != 0 {
+			t.Error("decision must remain tool-free on the same model")
+		}
+		if requests.Add(1) == 1 {
+			if !strings.Contains(string(input.ResponseFormat), `"type":"json_schema"`) {
+				t.Error("initial decision request did not include LM Studio's structured format")
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"unsupported parameter response_format"}}`)
+			return
+		}
+		if len(input.ResponseFormat) != 0 {
+			t.Error("retry sent the unsupported parameter again")
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"action\":\"catalog\"}"}}]}`)
+	}))
+	t.Cleanup(server.Close)
+	cfg := config.Config{Provider: "lmstudio", APIProtocol: config.ProtocolOpenAIChat, ApiURL: server.URL + "/v1", ModelName: "fixture"}
+	result, err := CompleteOperatorDecision(t.Context(), cfg, "Return a JSON decision", "List options", 1024, json.RawMessage(`{"type":"object"}`))
+	if err != nil || result != `{"action":"catalog"}` || requests.Load() != 2 {
+		t.Fatalf("decision = %q, requests = %d, err = %v", result, requests.Load(), err)
+	}
+}
+
+func TestOperatorDecisionHonorsDeadlineAfterFormatFallback(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return
+		}
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"unsupported parameter response_format"}}`)
+			return
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	cfg := config.Config{Provider: "lmstudio", APIProtocol: config.ProtocolOpenAIChat, ApiURL: server.URL + "/v1", ModelName: "fixture"}
+	result, err := CompleteOperatorDecision(ctx, cfg, "Return a JSON decision", "List options", 1024, json.RawMessage(`{"type":"object"}`))
+	if !errors.Is(err, context.DeadlineExceeded) || result != "" || requests.Load() != 2 {
+		t.Fatalf("decision = %q, requests = %d, err = %v", result, requests.Load(), err)
+	}
+}
+
+func TestDeepSeekOperatorCompletionLeavesRoomForReasoning(t *testing.T) {
+	tests := []struct {
+		mode, effort string
+		configured   int
+		want         int
+	}{
+		{mode: "enabled", effort: "low", want: 8192},
+		{mode: "enabled", effort: "high", want: 12288},
+		{mode: "enabled", effort: "max", want: 20480},
+		{mode: "enabled", effort: "max", configured: 6000, want: 6000},
+		{mode: "disabled", effort: "auto", want: 4096},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s/%s/%d", tt.mode, tt.effort, tt.configured), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request ChatRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.MaxTokens != tt.want {
+					t.Errorf("output budget = %d, want %d (decode: %v)", request.MaxTokens, tt.want, err)
+				}
+				fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"summary"}}]}`)
+			}))
+			defer server.Close()
+			cfg := config.Config{Provider: "deepseek", ApiURL: server.URL, ApiKey: "test", ModelName: "deepseek-v4-flash",
+				ThinkingMode: tt.mode, ReasoningEffort: tt.effort, ReservedOutputTokens: tt.configured}
+			got, err := CompleteOperatorRequest(t.Context(), cfg, "Summarize", "Test material", 4096)
+			if err != nil || got != "summary" {
+				t.Fatalf("operator completion = %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestImageRejectionRequiresAProviderCapabilityError(t *testing.T) {
+	for _, fixture := range []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"lmstudio", 400, `{"error":{"message":"The provided messages contain images, but text-only does not support image inputs.","code":"invalid_value"}}`, true},
+		{"ollama", 400, `{"error":"model 'text-only' does not support images"}`, true},
+		{"explicit-code", 422, `{"error":{"code":"image_input_not_supported"}}`, true},
+		{"unsupported-media-format", 400, `{"error":{"message":"This model does not support image inputs in TIFF format."}}`, false},
+		{"invalid-image", 400, `{"error":{"message":"The image could not be decoded."}}`, false},
+		{"unrelated-detail", 400, `{"error":{"message":"Model not found.","payload":"does not support image inputs"}}`, false},
+		{"rate-limited", 429, `{"error":{"message":"This model does not support image inputs."}}`, false},
+		{"server-error", 500, `{"error":{"message":"This model does not support image inputs."}}`, false},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			err := apiResponseError(fixture.status, nil, []byte(fixture.body))
+			if got := rejectsImageInput(err); got != fixture.want {
+				t.Errorf("rejectsImageInput = %t, want %t", got, fixture.want)
+			}
+		})
+	}
+}
 
 func TestOpenAICompatibleParsesUsage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -855,7 +1013,7 @@ func TestClaudeRefusalStopReasonIsError(t *testing.T) {
 }
 
 func TestResponsesProtocolUsesSingleEndpointAndGPT6Parameters(t *testing.T) {
-	for _, model := range []string{"gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
+	for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
 		t.Run(model, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/gateway/v1/responses" {
@@ -886,7 +1044,7 @@ func TestResponsesProtocolUsesSingleEndpointAndGPT6Parameters(t *testing.T) {
 }
 
 func TestGPT6ChatMarshalingOmitsUnsupportedFields(t *testing.T) {
-	for _, model := range []string{"gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
+	for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
 		t.Run(model, func(t *testing.T) {
 			b, err := json.Marshal(ChatRequest{Model: model, Temperature: 0.5, MaxTokens: 8192})
 			if err != nil {
@@ -908,7 +1066,7 @@ func TestGPT6ChatMarshalingOmitsUnsupportedFields(t *testing.T) {
 }
 
 func TestGPT6ChatDoesNotSendNativeToolsAtDefaultReasoningEffort(t *testing.T) {
-	for _, model := range []string{"gpt-6-sol", "gpt-6-luna"} {
+	for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"} {
 		t.Run(model, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request map[string]any

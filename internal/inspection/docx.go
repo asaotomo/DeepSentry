@@ -96,14 +96,15 @@ func statusTheme(status string) (fg, bg string) {
 
 func (d *docxDoc) cover(title, subtitle string, started, finished time.Time) {
 	d.hasCover = true
+	display := strings.TrimSpace(title)
+	if display == "" {
+		display = "安全巡检报告"
+	}
 	d.body.WriteString(spacer(900))
 	d.body.WriteString(styledP("", 20, docxMuted, false, "DEEPSENTRY  /  INSPECTION REPORT"))
 	d.body.WriteString(spacer(500))
-	d.body.WriteString(styledP("Title", 52, "000000", true, "安全设备巡检报告"))
+	d.body.WriteString(styledP("Title", 44, "000000", true, display))
 	d.body.WriteString(spacer(200))
-	if title != "" {
-		d.richPara(title)
-	}
 	if subtitle != "" {
 		d.richPara(subtitle)
 	}
@@ -186,7 +187,7 @@ func (d *docxDoc) table(rows [][]string, header bool) {
 	if cols == 0 {
 		return
 	}
-	widths := colWidths(cols)
+	widths := colWidthsFor(rows, cols)
 	d.body.WriteString(`<w:tbl><w:tblPr><w:tblW w:w="` + itoa(docxWidth) + `" w:type="dxa"/><w:tblBorders>` + tblBorder(docxLine, 4) + `</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblLook w:firstRow="1" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid>`)
 	for _, w := range widths {
 		d.body.WriteString(`<w:gridCol w:w="` + itoa(w) + `"/>`)
@@ -238,8 +239,14 @@ func statusCellTheme(cell string) (string, string, bool) {
 	case "失败", "failed":
 		fg, bg := statusTheme("failed")
 		return fg, bg, true
-	case "待复核", "observed":
+	case "待复核", "observed", "已取消", "未执行":
 		fg, bg := statusTheme("observed")
+		return fg, bg, true
+	case "成功":
+		fg, bg := statusTheme("pass")
+		return fg, bg, true
+	case "成功但无输出":
+		fg, bg := statusTheme("alert")
 		return fg, bg, true
 	}
 	return "", "", false
@@ -364,7 +371,10 @@ func tblBorder(color string, sz int) string {
 	return `<w:top ` + edge + `/><w:left ` + edge + `/><w:bottom ` + edge + `/><w:right ` + edge + `/><w:insideH ` + edge + `/><w:insideV ` + edge + `/>`
 }
 
-func colWidths(n int) []int {
+func colWidthsFor(rows [][]string, n int) []int {
+	if n == 5 && len(rows) > 0 && len(rows[0]) >= 5 && rows[0][0] == "目标" && rows[0][2] == "状态" {
+		return []int{2200, 1100, 1800, 900, 3026}
+	}
 	if n == 5 {
 		return []int{600, 2100, 2800, 1000, 2526}
 	}

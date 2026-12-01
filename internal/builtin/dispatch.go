@@ -80,7 +80,7 @@ func Run(name string, args map[string]string, rt Runtime) (string, error) {
 	case "mem_info":
 		return MemInfo(rt)
 	case "process_list":
-		return ProcessList(rt, argInt(args, "limit", 50, 200))
+		return ProcessList(rt, argInt(args, "limit", 50, 200), arg(args, "query", "pattern"))
 	case "target_health_summary":
 		return TargetHealthSummary(rt)
 	case "network_device_baseline":
@@ -108,11 +108,7 @@ func Run(name string, args map[string]string, rt Runtime) (string, error) {
 	case "pcap_analyze":
 		return PcapAnalyze(rt, arg(args, "path", "file", "pcap"), arg(args, "mode"), argInt(args, "limit", 5000, 50000))
 	case "packet_capture":
-		out, err := FlowSnapshot(rt, argInt(args, "interval", 3, 10))
-		if err != nil {
-			return "", err
-		}
-		return "⚠️ 目标系统无 tcpdump，已自动降级为 Go 原生 flow_snapshot:\n\n" + out, nil
+		return PacketCapture(rt, argInt(args, "interval", 3, 10))
 	case "bandwidth_test":
 		host := arg(args, "host")
 		if host == "" {
@@ -171,6 +167,12 @@ func Run(name string, args map[string]string, rt Runtime) (string, error) {
 		return DBLogRead(rt, arg(args, "type", "db_type"), arg(args, "path", "file"), arg(args, "pattern", "grep"), argInt(args, "lines", 200, 2000))
 	case "secret_scan":
 		return SecretScan(rt, arg(args, "root", "path"), arg(args, "pattern", "grep"), argInt(args, "limit", 80, 300))
+	case "privacy_redact":
+		return PrivacyRedact(arg(args, "action"), arg(args, "text", "content", "input"))
+	case "settings_apply":
+		return SettingsApply(rt.Context, arg(args, "request", "utterance", "text"), arg(args, "decision"))
+	case "media_process":
+		return MediaProcess(rt.Context, arg(args, "request"))
 	case "service_unit_audit":
 		return ServiceUnitAudit(rt, arg(args, "query", "pattern"), argInt(args, "limit", 80, 300))
 	case "container_inventory":
@@ -179,10 +181,10 @@ func Run(name string, args map[string]string, rt Runtime) (string, error) {
 		return FlagScan(rt, arg(args, "root", "path"), arg(args, "pattern", "grep"), argInt(args, "limit", 80, 500))
 	case "awd_service_check":
 		return AWDServiceCheckWithOptions(arg(args, "targets", "target", "urls"), argInt(args, "timeout", 3, 15), argInt(args, "concurrency", 10, 32), argInt(args, "expected_status", 0, 599), arg(args, "contains"))
-	case "tsecbench":
-		return TSecBench(rt, args)
 	case "script_run":
 		return ScriptRun(rt, arg(args, "language", "lang"), arg(args, "content", "script"), arg(args, "path", "file"), arg(args, "args"), argInt(args, "timeout", 30, 300))
+	case "file_serve":
+		return FileServe(rt, args)
 	case "file_download":
 		return FileDownload(rt, arg(args, "remote_path", "remote", "src", "source"), arg(args, "local_path", "local", "dst", "dest"), argInt(args, "chunk_size", 4<<20, 64<<20))
 	case "file_upload":
@@ -214,6 +216,9 @@ func Run(name string, args map[string]string, rt Runtime) (string, error) {
 	case "config_manage":
 		if args["action"] == "probe_ssh" || args["action"] == "probe_proxy" {
 			return manageConfigConnection(args, rt)
+		}
+		if err := config.AgentCoreConfigDenial(args); err != nil {
+			return "", err
 		}
 		out, err := config.ManageConfig(args)
 		if err == nil && !argBool(args, "dry_run") {
@@ -357,17 +362,39 @@ func tracerouteNative(rt Runtime, host string) (string, error) {
 
 func firewallNative(rt Runtime) (string, error) {
 	if rt.IsWindows {
-		return "", fmt.Errorf("当前 Windows 防火墙请使用 execute netsh advfirewall show allprofiles")
+		return windowsSystemCommand(rt, "netsh advfirewall show allprofiles", "Windows 防火墙", 12000)
 	}
-	paths := []string{"/proc/net/ip_tables_names", "/proc/sys/net/ipv4/ip_forward"}
+	paths := []string{
+		"/proc/net/ip_tables_names",
+		"/proc/net/ip6_tables_names",
+		"/proc/sys/net/ipv4/ip_forward",
+		"/proc/sys/net/ipv6/conf/all/forwarding",
+	}
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("%s 防火墙/网络内核状态\n", rt.tag()))
 	found := false
+	nft := false
 	for _, p := range paths {
 		data, err := rt.readTarget(p)
 		if err == nil {
 			found = true
 			b.WriteString(fmt.Sprintf("--- %s ---\n%s\n", p, strings.TrimSpace(string(data))))
+		}
+	}
+	if data, err := rt.readTarget("/proc/net/nf_tables"); err == nil {
+		found = true
+		nft = true
+		b.WriteString(fmt.Sprintf("--- /proc/net/nf_tables ---\n存在，%d 字节。这是内核表，不是规则正文。\n", len(data)))
+	}
+	if rt.Exec != nil {
+		out, err := rt.Exec.Run("timeout 3 nft list ruleset 2>/dev/null | head -c 8000; echo; timeout 3 iptables-save 2>/dev/null | head -c 4000")
+		if err == nil && strings.TrimSpace(out) != "" {
+			found = true
+			b.WriteString("\n--- 规则摘录 ---\n")
+			b.WriteString(truncate(out, 8000))
+			b.WriteByte('\n')
+		} else if nft {
+			b.WriteString("检测到 nf_tables，未取到规则正文。\n")
 		}
 	}
 	if !found {
@@ -388,5 +415,64 @@ func netConnectionsWindows(rt Runtime, filter string) (string, error) {
 		cmd = `netstat -ano | findstr ESTABLISHED`
 	}
 	out, err := rt.Exec.Run(cmd)
-	return fmt.Sprintf("%s Windows 网络连接\n%s", rt.tag(), truncate(out, 12000)), err
+	tasks, _ := rt.Exec.Run("tasklist /FO CSV /NH")
+	return fmt.Sprintf("%s Windows 网络连接\n%s", rt.tag(), truncate(annotateNetstat(out, tasks), 12000)), err
+}
+
+func annotateNetstat(netstatOut, tasklistOut string) string {
+	owners := map[string]string{}
+	for _, line := range strings.Split(tasklistOut, "\n") {
+		fields := parseLooseCSV(strings.TrimSpace(line))
+		if len(fields) >= 2 && isDigits(fields[1]) {
+			owners[fields[1]] = fields[0]
+		}
+	}
+	var b strings.Builder
+	for _, line := range strings.Split(netstatOut, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 4 {
+			pid := fields[len(fields)-1]
+			if name, ok := owners[pid]; ok {
+				line = strings.TrimRight(line, "\r") + "  " + name
+			}
+		}
+		b.WriteString(line)
+		if !strings.HasSuffix(line, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func parseLooseCSV(line string) []string {
+	var fields []string
+	var cur strings.Builder
+	quote := false
+	for _, r := range line {
+		switch {
+		case r == '"':
+			quote = !quote
+		case r == ',' && !quote:
+			fields = append(fields, cur.String())
+			cur.Reset()
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if cur.Len() > 0 || strings.Contains(line, ",") {
+		fields = append(fields, cur.String())
+	}
+	return fields
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }

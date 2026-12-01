@@ -47,42 +47,71 @@ type materializedImage struct {
 // PrepareImageAttachment validates an image without retaining its bytes in
 // memory or history. Paths are absolute so resumed sessions remain stable.
 func PrepareImageAttachment(path string) (ImageAttachment, error) {
+	image, err := readImage(path)
+	return image.Attachment, err
+}
+
+func readImage(path string) (materializedImage, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return ImageAttachment{}, fmt.Errorf("图片路径不能为空")
+		return materializedImage{}, fmt.Errorf("图片路径不能为空")
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return ImageAttachment{}, fmt.Errorf("解析图片路径失败: %w", err)
+		return materializedImage{}, fmt.Errorf("解析图片路径失败: %w", err)
 	}
 	file, err := os.Open(abs)
 	if err != nil {
-		return ImageAttachment{}, fmt.Errorf("打开图片失败: %w", err)
+		return materializedImage{}, fmt.Errorf("打开图片失败: %w", err)
 	}
 	defer file.Close()
 	stat, err := file.Stat()
 	if err != nil {
-		return ImageAttachment{}, fmt.Errorf("读取图片属性失败: %w", err)
+		return materializedImage{}, fmt.Errorf("读取图片属性失败: %w", err)
 	}
 	if !stat.Mode().IsRegular() {
-		return ImageAttachment{}, fmt.Errorf("图片必须是普通文件: %s", abs)
+		return materializedImage{}, fmt.Errorf("图片必须是普通文件: %s", abs)
 	}
 	if stat.Size() <= 0 || stat.Size() > MaxImageBytes {
-		return ImageAttachment{}, fmt.Errorf("图片大小必须在 1 字节到 %d MiB 之间", MaxImageBytes>>20)
+		return materializedImage{}, fmt.Errorf("图片大小必须在 1 字节到 %d MiB 之间", MaxImageBytes>>20)
 	}
 	data, err := io.ReadAll(io.LimitReader(file, MaxImageBytes+1))
 	if err != nil {
-		return ImageAttachment{}, fmt.Errorf("读取图片失败: %w", err)
+		return materializedImage{}, fmt.Errorf("读取图片失败: %w", err)
+	}
+	if int64(len(data)) != stat.Size() {
+		return materializedImage{}, fmt.Errorf("读取过程中图片大小已变化: %s", abs)
 	}
 	mediaType, err := validatedImageMediaType(data)
 	if err != nil {
-		return ImageAttachment{}, err
+		return materializedImage{}, err
 	}
 	sum := sha256.Sum256(data)
-	return ImageAttachment{
+	attachment := ImageAttachment{
 		Path: abs, Name: filepath.Base(abs), MediaType: mediaType,
 		Size: stat.Size(), SHA256: hex.EncodeToString(sum[:]), Detail: "auto",
-	}, nil
+	}
+	return materializedImage{Attachment: attachment, Data: data}, nil
+}
+
+func (a ImageAttachment) materialize() (materializedImage, error) {
+	image, err := readImage(a.Path)
+	if err != nil {
+		return materializedImage{}, err
+	}
+	if a.SHA256 != "" && !strings.EqualFold(a.SHA256, image.Attachment.SHA256) {
+		return materializedImage{}, fmt.Errorf("图片在加入会话后已发生变化: %s", image.Attachment.Path)
+	}
+	if a.Detail != "" {
+		image.Attachment.Detail = a.Detail
+	}
+	return image, nil
+}
+
+// ReadBytes returns the same validated bytes whose checksum was checked.
+func (a ImageAttachment) ReadBytes() ([]byte, error) {
+	image, err := a.materialize()
+	return image.Data, err
 }
 
 func MessagesHaveImages(messages []Message) bool {
@@ -101,25 +130,15 @@ func materializeImages(attachments []ImageAttachment) ([]materializedImage, erro
 	out := make([]materializedImage, 0, len(attachments))
 	var total int64
 	for _, attachment := range attachments {
-		prepared, err := PrepareImageAttachment(attachment.Path)
+		image, err := attachment.materialize()
 		if err != nil {
 			return nil, err
 		}
-		if attachment.Detail != "" {
-			prepared.Detail = attachment.Detail
-		}
-		if attachment.SHA256 != "" && !strings.EqualFold(attachment.SHA256, prepared.SHA256) {
-			return nil, fmt.Errorf("图片在加入会话后已发生变化: %s", prepared.Path)
-		}
-		total += prepared.Size
+		total += image.Attachment.Size
 		if total > MaxImageBatchBytes {
 			return nil, fmt.Errorf("单条消息图片总大小不能超过 %d MiB", MaxImageBatchBytes>>20)
 		}
-		data, err := os.ReadFile(prepared.Path)
-		if err != nil {
-			return nil, fmt.Errorf("读取图片失败: %w", err)
-		}
-		out = append(out, materializedImage{Attachment: prepared, Data: data})
+		out = append(out, image)
 	}
 	return out, nil
 }

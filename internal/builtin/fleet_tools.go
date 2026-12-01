@@ -10,7 +10,7 @@ import (
 )
 
 func FleetInventory(rt Runtime, selector string) (string, error) {
-	targets := executor.MatchTargets(config.GlobalConfig.Targets, selector)
+	targets := executor.MatchTargets(config.CurrentConfig().Targets, selector)
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("%s Fleet Inventory\n", rt.tag()))
 	if len(targets) == 0 {
@@ -31,11 +31,11 @@ func FleetExec(rt Runtime, selector, command string, concurrency int) (string, e
 	if strings.TrimSpace(command) == "" {
 		return "", fmt.Errorf("command 必填")
 	}
-	targets := executor.MatchTargets(config.GlobalConfig.Targets, selector)
+	targets := executor.MatchTargets(config.CurrentConfig().Targets, selector)
 	if len(targets) == 0 {
 		return "", fmt.Errorf("无匹配目标: %s", selector)
 	}
-	results := executor.RunFleet(config.GlobalConfig.Targets, selector, command, concurrency)
+	results := executor.RunFleet(config.CurrentConfig().Targets, selector, command, concurrency)
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("%s Fleet Exec selector=%s command=%s\n", rt.tag(), emptyDefault(selector, "all"), command))
 	b.WriteString(executor.FormatFleetResults(results))
@@ -43,7 +43,7 @@ func FleetExec(rt Runtime, selector, command string, concurrency int) (string, e
 }
 
 func FleetFile(rt Runtime, selector, action, remotePath, localPath string, concurrency int) (string, error) {
-	targets := executor.MatchTargets(config.GlobalConfig.Targets, selector)
+	targets := executor.MatchTargets(config.CurrentConfig().Targets, selector)
 	if len(targets) == 0 {
 		return "", fmt.Errorf("无匹配目标: %s", selector)
 	}
@@ -95,6 +95,9 @@ func FleetFile(rt Runtime, selector, action, remotePath, localPath string, concu
 		b.WriteString(fmt.Sprintf("[OK] %s\n%s\n\n", name, truncate(out, 4000)))
 	}
 	b.WriteString(fmt.Sprintf("汇总: %d/%d 成功", succeeded, len(targets)))
+	if succeeded != len(targets) {
+		b.WriteString("。失败项不能写成成功")
+	}
 	return b.String(), nil
 }
 

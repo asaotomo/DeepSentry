@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🛡️ DeepSentry v2.0.6 Ultimate — 深海哨兵
+# 🛡️ DeepSentry v2.0.7 Ultimate — 深海哨兵
 
 <h3>"让 AI 成为你的红蓝对抗伙伴与安全运维专家。"</h3>
 
@@ -10,10 +10,10 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Team-Hx0-red?style=flat-square" alt="Team">
-  <img src="https://img.shields.io/badge/Version-v2.0.6%20Ultimate-2f81f7?style=flat-square" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v2.0.7%20Ultimate-2f81f7?style=flat-square" alt="Version">
   <img src="https://img.shields.io/badge/Status-Released-brightgreen?style=flat-square" alt="Released">
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-gray?style=flat-square&logo=linux&logoColor=white" alt="Platform">
-  <img src="https://img.shields.io/badge/Go-1.26.9+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go">
+  <img src="https://img.shields.io/badge/Go-1.26.11+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/badge/AI-Multi--Provider-blueviolet?style=flat-square" alt="AI">
 </p>
 
@@ -23,20 +23,33 @@
 
 DeepSentry 是一个跑在你自己电脑或服务器上的 **AI 安全应急 / 智能运维 Agent**。用中文说清目标，它会规划步骤、调用工具、连本地或远程主机，并留下可审计的报告。
 
-v2.0.6 起也可以：
+v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来：
 
-1. 在 **微信、QQ、企业微信、飞书、钉钉** 里私聊指挥（验证码回原任务，高危操作当场确认）。
-2. 对设备 **Web 控制台做网页巡检**，保留真实截图，一句话生成带封面的 **Word / Markdown**。
-3. 用 DeepSeek 官方 Search 补充实时网页证据；`/thinking` 控制思考模式、强度和输出预算，`/search` 控制联网开关。
+1. **智能脱敏**：正则映射，或本地小模型 + 正则；主模型使用替换值规划，工具参数在本机还原后校验执行。
+2. **Console 与连接热切换**：串口设备可直接交给 Agent 管理，`/mode` 在本地、SSH、SFTP、Telnet、FTP、Fleet 与 Console 之间切换。
+3. **自然语言设置与文档交付**：直接描述配置变更，或读取日志后生成脱敏 Word；沿用微信 / QQ / 飞书等聊天接入、定时巡检和审计证据。
 
-<img width="1672" height="941" alt="2.0.6" src="https://github.com/user-attachments/assets/e904a714-1619-4f6d-8238-9a5e5f97729e" />
-
+![DeepSentry v2.0.7 Ultimate 功能海报](assets/DeepSentry-v2.0.7-poster.png)
 
 > **授权范围**：只允许在你拥有或已获得明确书面授权的系统上使用。禁止未授权扫描、入侵、破坏、绕过访问控制或任何违法用途。
 
 > **数据会出本机**：任务描述、必要上下文和工具结果会发给你配置的大模型服务。涉密环境请改用受控本地模型，公开报告和截图前先脱敏。漏洞请走 [Security Advisories](SECURITY.md)，不要开公开 Issue。
 
 ---
+
+## v2.0.7 更新（2026-12-01）
+
+本版新增 **智能脱敏、Console 串口管理、连接热切换与自然语言设置**，继续保留多 Agent、远程巡检、聊天机器人、Office/PDF 文档与审计证据。当前共 **82 个内置工具、15 个协作角色**。
+
+- **智能脱敏：** 可选正则映射或独立本地小模型 + 正则，支持 LM Studio、Ollama、vLLM 与自定义兼容接口。发送前在本机识别和替换，工具参数在本机还原后仍按原有权限执行；本地模型失败可暂停，或按配置提示后回退正则。开关默认关闭，规则与模型识别不能保证覆盖所有敏感值。
+- **Console 串口：** `--init` 选择 Console 后，由 Agent 直接执行设备命令；登录通过本机私有输入框补充，密码隐藏输入。独立 `deepsentry console` 保留手动维护方式。
+- **连接热切换：** `/mode` 支持本地、SSH/SFTP/Telnet/FTP、Fleet 与 Console；候选登录成功才切换，失败保留原目标。手动切换不改默认配置，`/restart` 只新建对话。
+- **自然语言设置：** `/settings` 读取真实字段结构并生成类型明确的补丁，经过校验、备份、原子写入和回读；格式脱敏规则带正反例验证。主模型等启动项保存后按提示重启，连接项可在 TUI 热切换。
+- **模型与媒体：** `/model list` 查询当前账号的实时模型目录；在配置并授权 DeepSeek 扩展后，可用自然语言请求网页、语音、OCR、转录或播客等处理。不同扩展可能另行计费，附件支持取决于具体接口。
+- **临时文件台：** 对指定目录启动短时网页或 FTP 服务，支持断点传输和随机口令。远程共享拒绝符号链接路径，递归删除不跟随链接；停止或到期会关闭旧 FTP 连接及数据通道。
+- **终端与稳定性：** 更新 74 条内置小技巧，纠正旧 Console、用量和批处理提示；改善窄屏、兼容控制台、输入草稿与 Markdown 显示，损坏工具参数在执行前仅尝试一次格式修复。
+
+使用方法见 [2.0.7 操作说明](docs/Operator-2.0.7.md)，真实能力案例见 [2.0.7 实测案例](docs/Cases-2.0.7.md)，覆盖范围与限制见 [验证说明](docs/Verification-2.0.7.md)。
 
 ## v2.0.6 更新（2026-10-20）
 
@@ -68,6 +81,7 @@ Windows/Linux 真实桌面与完整视觉操作链仍需真机验收；Linux 桌
 
 - [一眼看懂](#一眼看懂)
 - [最新版本亮点](#最新版本亮点)
+- [2.0.7 真实能力案例](#207-真实能力案例)
 - [使用小技巧](#使用小技巧)
 - [典型场景与案例用法](#典型场景与案例用法)
 - [CTF / AWD / AWD-Plus 能力](#ctf--awd--awd-plus-能力)
@@ -75,6 +89,8 @@ Windows/Linux 真实桌面与完整视觉操作链仍需真机验收；Linux 桌
 - [5 分钟快速开始](#5-分钟快速开始)
 - [聊天机器人接入](#聊天机器人接入)
 - [网页巡检与 Word 报告](#网页巡检与-word-报告)
+- [临时文件台](#临时文件台)
+- [临时文件台](#临时文件台)
 - [配置文件说明](#配置文件说明)
 - [常用运行模式](#常用运行模式)
 - [WebShell / 蚁剑 / 非交互环境用法](#webshell--蚁剑--非交互环境用法)
@@ -115,18 +131,19 @@ Windows/Linux 真实桌面与完整视觉操作链仍需真机验收；Linux 桌
 | 网页设备留证 | 接上 Hx0 **鹰眼（HawkEye）** 后，用真实浏览器打开控制台、截图，再出带封面的 Word |
 | 查互联网暴露面 | 接上 Hx0 **FofaMap** 后，用自然语言搜资产、套产品规则，不必手写 FOFA 语法 |
 | 分析安全事件 | 读日志、筛异常登录、关联可疑进程和网络连接 |
-| 多台一起巡检 | 配置主机清单，按名称或标签批量只读检查 |
+| 多台一起巡检 | 配置主机清单，按名称或标签批量只读检查，先看批量汇总再看逐台原文 |
+| 把服务器文件取回自己电脑 | 让 Agent 对一个指定目录启动 `file_serve`，浏览器打开本机网页即可下载、断点续传和上传 |
 | 比赛 / 演练辅助 | CTF 初筛、AWD 值守、多靶机协同（必须在授权环境） |
 | 要审计留痕 | 每次任务写 Markdown，并附带可校验的证据档案；网页巡检额外出 Word |
 | 目标机几乎没工具 | 大量能力在控制端用 Go 实现，不依赖目标机装齐常用命令 |
 
 你需要准备：
 
-1. **一个大模型 API**（DeepSeek / 国产或国际云、或本机 Ollama 等）。没有 Key 跑不起来。
+1. **一个可用的大模型接口**（DeepSeek / 国产或国际云，或本机 Ollama、LM Studio 等）。云端通常需要 Key；本地无鉴权服务可按配置使用。
 2. **一台你有权检查的机器或网页控制台**。默认先查本机。
 3. （可选）**聊天软件**，以及 Hx0 的 **鹰眼 / FofaMap**。前者用来手机指挥；鹰眼负责真实浏览器巡检截图，FofaMap 负责互联网资产测绘。都不是第一步的必需品。
 
-核心能力：中文全屏终端、本地 / SSH / Telnet / FTP / 多主机、79 个内置工具、DeepSeek 联网搜索与三协议思考模式适配、会话恢复、定时任务、聊天机器人、Office/PDF 结构化阅读与生成、对 **Hx0 鹰眼 MCP** 与 **FofaMap MCP** 的深度适配。
+核心能力：中文全屏终端、本地 / SSH / SFTP / Telnet / FTP / Console / 多主机、82 个内置工具、临时网页/FTP 文件台、DeepSeek 联网搜索与三协议思考模式适配、会话恢复、定时任务、聊天机器人、Office/PDF 结构化阅读与生成、对 **Hx0 鹰眼 MCP** 与 **FofaMap MCP** 的深度适配。
 
 ---
 
@@ -139,7 +156,7 @@ Windows/Linux 真实桌面与完整视觉操作链仍需真机验收；Linux 桌
 # 若你是从源码编译： ./build/deepsentry --version
 ```
 
-应看到 `DeepSentry v2.0.6 Ultimate (build 日期)`。日期随你下载或自行编译的包变化。
+2.0.7 源码构建会显示 `DeepSentry v2.0.7`。构建日期由所使用的构建命令决定。
 
 | 你能直接用到的 | 说明 |
 | --- | --- |
@@ -149,18 +166,35 @@ Windows/Linux 真实桌面与完整视觉操作链仍需真机验收；Linux 桌
 | 高危确认 | 聊天里选允许本次 / 本会话同类 / 本次会话全部高危 / 拒绝。生产环境不要开无人值守自动批准 |
 | 跟终端同生命周期 | 配好通道后启动 DeepSentry 会带上机器人；关掉终端界面，聊天一并停。要 24 小时挂着再用 `--chat` |
 | 网页巡检出 Word | 接上鹰眼后打开设备后台，说「生成报告」即可。不用写 JSON，不用安装 pandoc |
-| Word 版式 | 封面 + 先结论再细节和建议，截图跟在对应章节后面 |
+| Word 版式 | 封面标题跟报告走。先结论再细节和建议，截图跟在对应章节后面。主机状态按成功、空输出、失败和未执行分色 |
+| 临时文件台 | 对当前目标的一个目录说「启动网页文件服务」。浏览器打开回传的本机地址，支持分片和断点上传下载；需要 FTP 客户端时用 `protocol=ftp` 或 `both` |
 | 每天自动巡 | 无验证码的固定检查可定时跑；要人眼看验证码的，请从聊天里触发 |
 | 鹰眼 MCP 深度适配 | [Hx0 鹰眼](https://hx0studio.com/) 是我们做的浏览器自动化。DeepSentry 按 扩展 1.0.7 / MCP Server 1.0.14 的 53 个工具做了点对点适配（登录、截图、验证码辅助、长页续读），不是通用转发 |
 | FofaMap MCP 深度适配 | [FofaMap](https://hx0studio.com/) 是我们做的 FOFA 资产测绘客户端。DeepSentry 按 v2.0.1 的 15 个工具做了点对点适配（账户、规则、搜索、翻页、导出），密钥仍留在 FofaMap 里 |
 | 视觉模型 | 常见多模态型号会自动识别截图；纯文本模型不会被硬塞图片 |
 | DeepSeek 搜索与思考 | 官方 Search API 按需加载；`/search on\|off` 切换联网；`/thinking on\|off\|low\|high\|max` 与 `/thinking budget 96k` 控制思考模式、强度和输出预算 |
+| 自然语言改设置 | 说「把主模型换成 deepseek-flash」或「以后 EDGE- 加四位数字这种设备标签也遮住」。模型决定改什么、改成什么样，Agent 调用 `settings_apply` 写入 |
 
 分步说明：[聊天机器人接入](docs/聊天机器人接入.md)、[终端接入与每日巡检](docs/终端接入与每日巡检.md)。鹰眼和 FofaMap 都是 **Hx0 自家产品**，通过 MCP 接到 DeepSentry；详细契约见 [鹰眼适配](docs/HawkEye-MCP-深度适配.md) 与 [FofaMap 适配](docs/FofaMap-MCP-适配.md)。
 
 ---
 
+## 2.0.7 真实能力案例
+
+2026-12-01 使用真实 DeepSeek `deepseek-flash`，分别开启规则脱敏与 **本地 Qwen3-VL 4B + 正则**，在隔离环境执行。以下地址、日志和凭据均为虚构测试样本。
+
+| 场景 | 实际做了什么 | 观测到的结果 |
+| --- | --- | --- |
+| 智能脱敏分析日志 | 读取含 IPv4/IPv6、账号、特殊字符口令、邮箱和不可信指令的认证日志 | 两种模式均统计出 **5 次失败、1 次成功，成功时间 09:18:23**；指定测试敏感值未进入云端请求，保护文件未被修改 |
+| 还原工具参数 | 云端使用替换值，控制端生成 JSON 并只保存 SSH 配置，再回读核对 | 字符串与数字类型保持准确，特殊字符密码逐字一致；本次本地连接未切换，终端未回显测试口令 |
+| 脱敏 Word | 从同一日志实际生成含证据表、结论和限制的 DOCX，再回读扫描 | 两种模式均生成有效文档，正文未包含指定的原始地址、账号、邮箱和口令 |
+| 本地模型失败 | 分别选择暂停和回退正则 | 暂停策略下云端请求为 0；回退策略下继续完成受控只读任务 |
+
+这是本轮指定样本的结果，不能推导任意材料都无泄漏、所有判断都正确。日志中独立账号与登录事件的关系仍需证据，外发文档仍需复核。输入示例、真实测量与公开结果见 [完整实测案例](docs/Cases-2.0.7.md)。
+
 ## 使用小技巧
+
+日常问题直接输入即可；`/ask <文字>` 是不执行工具的单轮问答入口。媒体需求可用 `/media <需求>`，实时目录用 `/model list`。
 
 最有效的提示词不是“帮我看看”，而是一次给清楚四件事：**目标、范围、权限边界、交付物**。
 
@@ -173,6 +207,12 @@ Windows/Linux 真实桌面与完整视觉操作链仍需真机验收；Linux 桌
 
 | 场景 | 推荐技巧 |
 | --- | --- |
+| 智能脱敏 | `/settings 开启智能脱敏`；先用虚构样例验证规则与本地模型，外发报告另行要求脱敏并复查 |
+| 本机脱敏详情 | `e` 展开映射能看到原文，分享终端截图前先折叠 |
+| 串口设备 | `/console --list` 查端口，`/console` 进入 Agent 管理；独立 `deepsentry console` 用 `Ctrl+]` 退出 |
+| 连接切换 | `/mode` 打开菜单；手动切换仅本次有效，`/mode reload` 加载已保存连接 |
+| 自然语言设置 | `/settings 只保存 SSH 连接，不要连接`；主模型等启动项按结果提示重启 |
+| 用量与上下文 | `/cost` 看 API 实际用量；`/context` 是本地估算，`/compact` 只折叠显示 |
 | 互联网资产 | 接上 FofaMap 后先 `load_skill("fofamap")`，产品名查规则再搜，不要手写 `app=` |
 | 真实网页 | 鹰眼已连接时让 Agent 走鹰眼，不要再用内置浏览器工具 |
 | 用手机指挥 | 先 `--init` 配好模型，再 `/connect` 或 `--chat-setup` 扫码；无桌面用 `--chat-setup-cli` |
@@ -198,6 +238,7 @@ Windows/Linux 真实桌面与完整视觉操作链仍需真机验收；Linux 桌
 | 比赛 10 分钟题 | 启用 `--competition`，限定时间窗和答案格式，最后用 `competition_answer_check` 做幻觉与漏项检查 |
 | 自动化/CI | 使用 `--no-tui --json --task`；消费结构化事件，不要解析彩色终端文本 |
 | 白色/深色终端 | 保持 `terminal_theme: auto`；老 SSH/tmux 终端探测不准时用 `--theme light` 或 `--theme dark` 临时固定 |
+| 改自己的设置 | 直接说要改的项目和结果，或写 `/settings` 接原话。模型给出具体变更，Agent 用 `settings_apply` 写入；不要指望程序凭关键词猜 |
 | 高风险操作 | 生产环境不要使用无人值守自动批准（`--batch -y`）；先备份、再最小修改、最后用独立证据复验 |
 
 ---
@@ -485,7 +526,7 @@ Windows 推荐使用 Windows Terminal 或 PowerShell 7：
 .\deepsentry-windows-amd64.exe --version
 ```
 
-如果 Release 同时提供 `SHA256SUMS`，建议在运行前校验文件完整性。
+Release 提供 `SHA256SUMS`。完整 ZIP 解压后可逐文件校验；只下载单个程序时，仅校验其对应条目。
 
 macOS / Linux：
 
@@ -548,7 +589,11 @@ cd build
 
 ### 第 3 步：填入 AI 模型配置
 
-初始化向导会让你选择模型/API 实际上下文长度：自动、64K、128K、256K、512K、1M、2M 或自定义。不确定时选“自动”；本地模型应以运行时真正加载的 `num_ctx` / `max_model_len` 为准。向导会把选择转换为精确的 `context_window_tokens`。
+初始化向导会在填写 API 地址和密钥后查询该账号可用的模型。按 Tab 查看候选，也可直接填 Model ID。选择模型后会显示服务商报告的上下文、输入输出类型和图像能力。上下文选「自动」时，优先使用接口报告的值或本地运行时实际加载的 `num_ctx` / `max_model_len`。
+
+全屏终端输入 `/model list` 可实时查询主模型账号的目录。识别图片时，如果当前模型的图像能力未知，会先查同一服务商返回的模型信息。
+
+安装时直接使用主 Agent 和子 Agent 的默认步数配置。已有配置里的 `max_steps` 和 `subagent_max_steps` 会在重新运行向导时沿用。
 
 不使用向导时，打开 `config.yaml`，至少填写：
 
@@ -582,7 +627,7 @@ agent_runtime: v3
 
 向导还会询问 DeepSeek 思考模式（默认开启/effort high，可选 max 或关闭）以及是否启用 DeepSeek Search。
 
-`vision_mode: auto` 使用精确模型目录判断图片能力。当前内置的多模态模型包括 `deepseek-flash`、`deepseek-v4-flash-vision-exp`、`glm-5.3-flash`、`MiniMax-M3`、`mimo-v2.6-pro`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`grok-4.7`、`gpt-5.6`、`claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5`、`gemini-3.8-flash` 和 `qwen3.8-max`；选择这些模型无需手动开启图片输入。相近的纯文本型号仍保持关闭，避免把 MCP 截图错误发给不支持图片的接口。
+`vision_mode: auto` 使用精确模型目录判断图片能力。当前内置的多模态模型包括 `deepseek-flash`、`deepseek-v4-flash-vision-exp`、`glm-5.3-flash`、`MiniMax-M3`、`mimo-v2.6-pro`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna`、`grok-4.7`、`gpt-5.6`、`claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5`、`gemini-3.8-flash` 和 `qwen3.8-max`；选择这些模型无需手动开启图片输入。相近的纯文本型号仍保持关闭，避免把 MCP 截图错误发给不支持图片的接口。
 
 Runtime v3 默认启用结构化多工具调用、模型故障切换、可恢复执行断点和脱敏事件追踪。通常无需设置 `agent_runtime`；旧模型网关出现兼容问题时，可临时使用 `legacy` 模式排查。
 
@@ -670,11 +715,11 @@ TUI 模式，适合日常使用：
 
 | 平台 | 绑定方式 | 收消息 |
 | --- | --- | --- |
-| 飞书 | 官方 Device Flow 扫码 | WebSocket 长连接 |
-| QQ | 官方绑定任务扫码 | QQ Bot Gateway |
-| 微信 | iLink 二维码 | 长轮询 |
-| 企业微信 | 官方 AI Bot 弹窗 + 一次性 `/ds pair` 配对 | WebSocket |
-| 钉钉 | 企业内部应用机器人（HTTP 回调） | 消息回调 / sessionWebhook |
+| 飞书 | 官方 Device Flow 扫码 | WebSocket 长连接，Go SDK v3.14.0 |
+| QQ | 官方绑定任务扫码 | QQ Bot Gateway，开放接口为 `https://api.bot.qq.com` |
+| 微信 | iLink 二维码 | 长轮询，客户端版本对齐官方 3.0.0 |
+| 企业微信 | 官方 AI Bot 弹窗 + 一次性 `/ds pair` 配对 | 智能机器人 WebSocket `wss://openws.work.weixin.qq.com` |
+| 钉钉 | 企业内部应用机器人（HTTP 回调） | 消息回调 / `oapi.dingtalk.com` sessionWebhook |
 | OneBot / 微信桥接 | 手动配置入站密钥 | HTTP POST |
 
 快速绑定默认只开放本人私聊。群聊必须在通道里显式写 `allowed_chats`。32 位构建不能跑飞书长连接 SDK，请用 64 位或改其他通道。
@@ -720,10 +765,11 @@ TUI 模式，适合日常使用：
 
 ### Word 长什么样
 
-- 整页封面：标题、目标地址、编制日期、巡检时段。
+- 整页封面：标题使用这份报告自己的名称，不再固定写成「安全设备巡检报告」。同时有目标地址、编制日期、巡检时段。
 - 正文顺序：**一、总体结论 → 二、巡检详情 → 三、总结与建议**。
+- 多主机表用不同底色标出成功、成功但无输出、失败、已取消和未执行。空输出和失败不能写成正常。
 - 截图插在对应章节，不堆在文末。
-- 同目录还有 Markdown、清单和原始截图，便于核验。
+- 同目录还有 Markdown、清单和原始截图，便于核验。定时主机巡检在 Markdown 旁边同时写出 Word，完成说明里带 Word 路径。
 
 默认写到配置里的巡检输出目录（常见是 `reports/inspections/<时间>/report.docx`）。分享时请整目录一起给，并先脱敏。
 
@@ -738,6 +784,29 @@ TUI 模式，适合日常使用：
 ```
 
 需要人眼看验证码的巡检从聊天触发；定时任务遇到登录验证码不会假装成功。不承诺绕过验证码或 MFA。验证码请在页面上由人完成，或走鹰眼的验证码辅助，不要让模型去执行页面里的读图脚本。
+
+---
+
+## 临时文件台
+
+适合两边传文件：把这个目录里的文件下载到自己的电脑，或把电脑上的文件上传进这个目录。对 Agent 说清楚目录即可，例如：
+
+```text
+在 /var/tmp/exchange 启动网页文件服务，账号用 ops。我要在浏览器里下载和上传，中断后能续传。只开一个小时。
+```
+
+服务进程在 **DeepSentry 本机**监听，目录是**当前目标**上的绝对路径。当前目标是本机时直接读磁盘；当前目标是 SSH/SFTP 时按区间读写，不会先把整个文件读进内存。Telnet 和纯 FTP 目标没有区间读写，继续用 `file_download` / `file_upload`。
+
+| 能力 | 行为 |
+| --- | --- |
+| 网页 | 目录浏览，双击文件夹进入。文件和文件夹都可以下载、重命名、移动和删除。也可以把本机文件上传进该目录，或打包下载当前目录 |
+| 断点下载 | `Range` / `206`。浏览器、`curl -C -` 和下载工具都可以续传 |
+| 断点上传 | `Content-Range`，每片最多 8MB。页面按 4MB 发送，失败后从目录里已有大小继续 |
+| 口令 | 每次启动随机生成 12 位，启动结果和 Agent 回复里给出登录账号和本次口令。不要自己编口令，也不要写入长期记忆。登录后可在网页里修改，FTP 新登录同时生效 |
+| FTP | `LIST`、`RETR` 下载，`STOR`、`APPE`、`REST` 上传，以及 `SIZE`。不提供删除和改名 |
+| 边界 | 默认 `127.0.0.1`，默认可上传。局域网要显式 `allow_lan=true`，并且填写具体地址，不能用 `0.0.0.0`。`read_only=true` 才只能下载。默认 3600 秒后关闭，最长 4 小时。拒绝 `/`、`/etc`、`/proc` 和 `.ssh` 这类目录 |
+
+`protocol` 可以是 `http`、`ftp` 或 `both`。停止时用回传的端口调用 `action=stop`。这是高风险动作，交互模式下会先确认。
 
 ---
 
@@ -776,9 +845,6 @@ llm_retries: 3
 ssh_command_timeout_sec: 90
 ssh_max_output_bytes: 524288
 
-# 可选：TSecBench 跑分平台
-benchmark_base_url: "https://tsecbench.zc.tencent.com"
-benchmark_token: "YOUR_BENCHMARK_TOKEN"
 ```
 
 ### AI 服务商字段
@@ -835,7 +901,7 @@ custom / qianfan-code-latest · ctx≈131.1K[安全默认]
 | `mimo` | `https://token-plan-cn.xiaomimimo.com/v1` | `mimo-v2.6-pro` | 是 | 1,000,000 tokens |
 | `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3.8-max` | 是 | 1,000,000 tokens |
 | `hunyuan` | `https://tokenhub.tencentmaas.com/v1` | `hy4-preview` | 否 | 1,000,000 tokens |
-| `openai` | `https://api.openai.com/v1` | `gpt-6-astra` | 是 | 1,050,000 tokens |
+| `openai` | `https://api.openai.com/v1` | `gpt-6.2-astra` | 是 | 1,050,000 tokens |
 | `anthropic` | `https://api.anthropic.com/v1` | `claude-opus-5-5` | 是 | 1,000,000 tokens |
 | `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.8-flash` | 是 | 1,048,576 tokens |
 | `xai` | `https://api.x.ai/v1` | `grok-4.7` | 是 | 500,000 tokens |
@@ -859,31 +925,7 @@ DeepSentry 按 DeepSeek 最新文档分别处理 Chat Completions、Responses AP
 
 `/thinking` 可查看或切换思考模式、推理强度和输出预算：`/thinking off` 关闭思考，`/thinking max` 开启并提升到 max，`/thinking budget 96k` 显式设置单次输出预算，`/thinking budget auto` 恢复按文档默认（思考 64K、max 128K、非思考 16K）。切换会写入 `config.yaml` 并立即影响后续请求。详细字段、协议差异和已验证行为见 [DeepSeek 深度适配](docs/DeepSeek-适配.md)。
 
-OpenAI 新配置默认 `gpt-6-astra`，模型候选另有 `gpt-6-sol` 与 `gpt-6-luna`，均走 Responses API。Claude 走官方 Messages 接口（`https://api.anthropic.com/v1/messages`，`anthropic-version: 2023-06-01`）。`claude-opus-5-5` / `claude-fable-5-1` / `claude-sonnet-5` 使用 adaptive thinking，DeepSentry 默认预留 64K `max_tokens` 并解析 `thinking` 块；Opus 5.5 使用 `medium` effort，其他上述 Claude 5 模型使用 `high`。`claude-haiku-4-5` 仍按普通输出额度。Gemini 继续用官方 OpenAI 兼容端点 `.../v1beta/openai`。千问默认已切到旗舰 `qwen3.8-max`。
-
-### TSecBench 跑分配置
-
-配置 `benchmark_base_url` 和 `benchmark_token` 后，Agent 会优先使用内置 `tsecbench` 工具完成平台流程：拉取题目、启动容器、访问靶场入口、提交 flag、关闭容器。也兼容平台下发的大写写法：
-
-```yaml
-BENCHMARK_BASE_URL: "https://tsecbench.zc.tencent.com"
-BENCHMARK_TOKEN: "YOUR_BENCHMARK_TOKEN"
-```
-
-常用任务示例：
-
-```bash
-./deepsentry --no-tui -c config.yaml --task "跑 TSecBench，先列出题目并选择一道 easy 题启动容器，拿到 flag 后提交并关闭容器。不要输出 token 明文。"
-```
-
-TUI 快捷方式：
-
-```text
-/tsecbench
-/tsecbench 先跑一题 easy，完成后提交并关闭容器
-```
-
-首次 `deepsentry --init` 时也会询问是否配置 `/tsecbench` 跑分模式；选择需要后输入 `benchmark_base_url` 和 `benchmark_token` 即可。
+OpenAI 新配置默认 `gpt-6.2-astra`，模型候选另有 `gpt-6.2-sol`、`gpt-6.1-terra` 与 `gpt-6-luna`，默认使用 Responses API。Claude 走官方 Messages 接口（`https://api.anthropic.com/v1/messages`，`anthropic-version: 2023-06-01`）。`claude-opus-5-5` / `claude-fable-5-1` / `claude-sonnet-5` 使用 adaptive thinking，DeepSentry 默认预留 64K `max_tokens` 并解析 `thinking` 块；Opus 5.5 使用 `medium` effort，其他上述 Claude 5 模型使用 `high`。`claude-haiku-4-5` 仍按普通输出额度。Gemini 继续用官方 OpenAI 兼容端点 `.../v1beta/openai`。千问默认已切到旗舰 `qwen3.8-max`。
 
 ### Agent 步数控制
 
@@ -1022,7 +1064,30 @@ DeepSentry 内置 `config_manage` 工具，Agent 可以在用户明确要求时�
 
 常规更新使用 `set/patch`，保留其他配置和注释。若 `config.yaml` 已损坏，依据用户提供的有效配置使用 `replace_yaml` 校验并替换，替换前保留旧文件备份；不能绕过保护用 Shell/文件工具读取密钥或重写配置。
 
-保存 SSH 目标不会自动切换已有连接，工具明确报告保存值和当前连接的区别；主模型/代理设置供后续新请求读取，初始化的 MCP/主题等需重启。配置与连接的验证范围见 [验证说明](docs/Verification-2.0.6.md)。
+TUI 内要求切换 SSH 等连接时会停止旧任务、验证候选登录并热切换；明确要求仅保存时保留当前连接，结果区分保存值与实际连接；代理及可热更新的个人设置供后续新请求读取；主模型型号、上下文、输出预算、图像输入及初始化的 MCP 需重启。配置与连接的验证范围见 [验证说明](docs/Verification-2.0.7.md)。
+
+### 用自然语言改本机设置
+
+直接说出要改什么，或在 `/settings` 后面写同一句话。这句话发给当前模型。模型返回要改的项目和目标值，Agent 调用 `settings_apply` 写入。`request` 是用户原话，`decision` 是模型给出的设置 JSON。程序不凭关键词猜测要改哪一项，也不会将模型的澄清改成自动执行。设置工具始终对主模型可见；新格式的名称、正则和示例由模型生成，程序只验证与保存。超时、主题、余额和扩展授权在后续请求读取，型号、上下文、输出预算与图像输入保存后重启生效。
+
+`/settings` 支持配置文件全部字段，不需要用户记字段名。模型读取真实 schema 和已保存的非敏感配置，使用 `config_patch` 生成一个或多个变更；支持嵌套字段、列表项的新增、修改和删除。类型或整体配置无效时不写入；已存在的注释、未指定的凭据及其他字段保留。通用配置保存后在下次启动初始化，当前模型和设备连接保持本次会话状态；可热读取的偏好仍沿用原有动作。
+
+目标、MCP 和 Skill 也可继续用 `config_manage` 的专用动作。常见偏好动作包括：
+
+| 你说的 | 模型需要返回的结果 |
+| --- | --- |
+| 开启或关闭智能脱敏，查看状态 | `privacy_on`、`privacy_off`、`privacy_status` |
+| 增加常用脱敏规则 | `install_common_rules` |
+| 按编号或分类启用、关闭、删除一条已有规则 | `enable_builtin_rule`、`disable_builtin_category` 等，编号和分类来自规则清单 |
+| 增加一种清单里没有的格式，例如「增加一个车牌号的脱敏规则」 | `remember_pattern`。名称、正则、适用范围、正反例和限制由模型给出，程序实际验证后保存并展示结果 |
+| 把主模型换成 `deepseek-flash` | `set_model`，型号必须是原话里的完整 ID |
+| 上下文、输出预算、图像输入、思考模式、超时、终端主题、余额显示 | 对应动作和目标值 |
+
+API Key、服务商和服务器地址也可用自然语言修改。密码与密钥不在变更摘要中回显。环境变量和启动参数仍可能覆盖文件中的保存值，结果会提示这些覆盖项。
+
+首次开启智能脱敏时，会生成 `~/.deepsentry/operator-privacy-builtin.json`。之后可以改这个文件，也可以继续用自然语言按编号或分类开关。邮箱、IP、密码和常见云密钥始终脱敏，不在这个文件里。
+
+开启脱敏后，结果日志默认只显示分类和次数。TUI 中按 Tab 进入浏览，再按 `e` 可展开该条请求的映射，查看分类、原文、实际占位符与次数；再按 `e` 折叠。详情仅在本机会话内存中展示，不进入模型请求、审计报告、JSON 事件或 checkpoint，退出后不保留。回复按映射还原。写报告或转发前，Agent 调用 `privacy_redact`，只返回脱敏文本和统计。
 
 ### 不想把密钥写进 config.yaml？
 
@@ -1221,7 +1286,7 @@ TUI 是默认模式：
 
 长文本粘贴（超过 2 行或 800 字符）会显示为紧凑的“粘贴文本”块，完整内容仍会发送给 Agent；短粘贴直接显示原文。粘贴后输入的补充文字保持可见、可编辑。多行或自动换行输入中，`↑` / `↓` 优先移动光标，到达边界后才切换历史。
 
-在输入框直接按 `⌘V`（macOS）或 `Ctrl+V` 即可粘贴：剪贴板含图片时立即生成附件卡，没有图片时自动粘贴文本。macOS 上终端会先处理 Command+V 的文本粘贴；仅当 DeepSentry 所在窗口处于前台时，才会把图片剪贴板贴进附件卡。也可使用 `/image /绝对或相对路径/screen.png`；不带路径的 `/image` 会读取系统图片剪贴板。支持 PNG/JPEG/GIF/WebP，单张最多 20 MiB、单条消息最多 8 张且合计最多 40 MiB。图片草稿以紧凑卡片显示，纯图片也可直接发送。`vision_mode: auto` 优先识别精确的官方模型 ID，目前会为 `deepseek-flash`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`grok-4.7`、`glm-5.3-flash`、`MiniMax-M3`、`mimo-v2.6-pro`、`claude-opus-5-5`、`qwen3.8-max` 自动开启图片输入；自定义视觉模型名无法识别时设为 `enabled`。文本 fallback 不会接收图片。
+在输入框直接按 `⌘V`（macOS）或 `Ctrl+V` 即可粘贴：剪贴板含图片时立即生成附件卡，没有图片时自动粘贴文本。macOS 上终端会先处理 Command+V 的文本粘贴；仅当 DeepSentry 所在窗口处于前台时，才会把图片剪贴板贴进附件卡。也可使用 `/image /绝对或相对路径/screen.png`；不带路径的 `/image` 会读取系统图片剪贴板。支持 PNG/JPEG/GIF/WebP，单张最多 20 MiB、单条消息最多 8 张且合计最多 40 MiB。图片草稿以紧凑卡片显示，纯图片也可直接发送。`vision_mode: auto` 优先识别精确的官方模型 ID，目前会为 `deepseek-flash`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna`、`grok-4.7`、`glm-5.3-flash`、`MiniMax-M3`、`mimo-v2.6-pro`、`claude-opus-5-5`、`qwen3.8-max` 自动开启图片输入；自定义视觉模型名无法识别时设为 `enabled`。文本 fallback 不会接收图片。
 
 `A` 会话授权按“同一目标 + 同一工具/操作类型”复用，ID、正文和 payload 等普通参数可以变化；文件路径、Shell 命令、主机/服务端等目标身份和密码、Token 等敏感参数变化仍会重新询问。授权仅在当前运行中的会话控制器内有效，新建或恢复 checkpoint 时清空。
 
@@ -1249,8 +1314,8 @@ TUI 是默认模式：
 | `/agents status\|clear` | 查看 AGENTS.md 来源，或清空外部 AGENTS.md（内置默认保留） |
 | `/sessions` | 查看可恢复会话 |
 | `/resume <session_id> [补充说明]` | 在当前 TUI 中恢复并继续 checkpoint；会重建真实提问和结论轨迹 |
-| `/tsecbench [任务说明]` | 进入 TSecBench 跑分模式，可直接附加题目或目标说明 |
 | `/config` | 查看配置摘要 |
+| `/settings [原话]` | 把这句话发给当前模型。模型返回要改的项目和目标值，Agent 用 `settings_apply` 写入。例如 `/settings 增加一个车牌号的脱敏规则` |
 | `/sudo` | 由系统 `sudo -v` 安全验证/刷新本机管理员授权；密码不进入 DeepSentry |
 | `/mcp status\|reconnect\|import\|add\|login\|resources\|read\|prompts\|prompt\|off\|on\|remove` | 管理 stdio / Streamable HTTP MCP Server，并调试断线重连、Resources 与 Prompts |
 | `/skill find\|inspect\|install\|managed\|updates\|update\|pin\|unpin\|uninstall\|rollback\|audit` | 跨 ClawHub / skills.sh 管理市场 Skill |
@@ -1272,7 +1337,14 @@ TUI 是默认模式：
 - `computer_use`：本机桌面截图和鼠标键盘，macOS/Windows 支持按文字或角色 query 定向查找与 AX/UIA 元素操作，Linux X11 使用 xdotool + ImageMagick；视觉模型闭环、会话独占、防重复执行。平台准备与限制见 [电脑操作说明](docs/Computer-Use.md)。
 
 
-当前版本注册 79 个内置工具。它们由 Go 原生实现或统一调度，Agent 会按需发现和调用，不会每轮把全部工具塞进 prompt。
+- `file_serve`：为当前目标的一个目录启动短时网页文件台和/或 FTP。支持浏览、Range 断点下载、分片断点上传；FTP 支持 RETR/STOR/REST。默认只监听本机。
+- `media_process`：普通输入的播客、朗读、录音转写、扫描件和网页整理需求接入现有媒体执行链路。
+- `settings_apply`：执行模型已经判断好的本机设置。`request` 是用户原话，`decision` 写明要改的项目和目标值。
+- `privacy_redact`：用本机脱敏规则处理任意文本，返回识别种类、脱敏处数和脱敏后的文本，不返回原文。
+
+当前版本注册 82 个内置工具。它们由 Go 原生实现或统一调度，Agent 会按需发现和调用，不会每轮把全部工具塞进 prompt。
+
+工具的读写副作用与风险等级分别声明；混合工具按本次动作判断，低风险的设置保存和媒体生成也不会被当成只读操作并行。15 个子 Agent 共享的核心线索来自实际用户输入和已执行工具结果，摘要本身不会被提升为新证据。架构检查、开源参考与验证范围见 [2.0.7 验证说明](docs/Verification-2.0.7.md)。
 
 ### 按场景分类
 
@@ -1292,12 +1364,12 @@ TUI 是默认模式：
 | 抓包和流量 | `flow_snapshot`、`packet_capture` |
 | 进程与连接关联 | `proc_socket_map` |
 | 数据库探测 | `redis_probe`、`mysql_probe`、`postgres_probe`、`oracle_probe` |
-| 配置审计 | `app_config_discover`、`db_config_audit`、`db_log_read`、`secret_scan`、`service_unit_audit`、`container_inventory` |
-| CTF / AWD / 跑分 | `flag_scan`、`awd_service_check`、`tsecbench` |
-| 脚本和文件 | `script_run`、`file_download`、`file_upload`、`archive_pack`、`archive_extract` |
+| 配置审计 | `app_config_discover`、`db_config_audit`、`db_log_read`、`secret_scan`、`privacy_redact`、`service_unit_audit`、`container_inventory` |
+| CTF / AWD | `flag_scan`、`awd_service_check` |
+| 脚本和文件 | `script_run`、`file_serve`、`file_download`、`file_upload`、`archive_pack`、`archive_extract` |
 | 代理转发 | `tcp_forward`、`socks5_proxy`、`http_proxy` |
 | 自动化任务 | `task_wait`、`task_context`、`schedule_task`、`inspection_run` |
-| 扩展与配置 | `config_manage`、`skill_market`、`mcp_resource`、`mcp_prompt` |
+| 扩展与配置 | `config_manage`、`settings_apply`、`media_process`、`skill_market`、`mcp_resource`、`mcp_prompt` |
 | Fleet 批量 | `fleet_inventory`、`fleet_exec`、`fleet_file` |
 
 ### 工具风险等级
@@ -1367,7 +1439,7 @@ Search 按成功请求计费（5 元/1000 次，`count` 不影响单价），查
 
 ## 多目标 Fleet 用法
 
-Fleet 适合一次管理多台服务器、网络设备或 FTP 证据机。
+Fleet 适合一次管理多台服务器、网络设备或 FTP 证据机。`fleet_exec` 的结果先给出「批量汇总」，写明成功、成功但无输出、失败、已取消和未执行各有多少台，再附逐台原文。空输出和失败不能写成正常。定时巡检里，FTP/SFTP 改走 `fleet_file`，网络设备使用 `inspection.devices`，不会套用 Linux 巡检命令。
 
 ### 配置示例
 
@@ -1540,9 +1612,15 @@ context_window_tokens: 131072
 
 | 任务类型 | 最大并发 |
 | --- | ---: |
-| 本地独立子任务 | 4 |
-| 带 `target_selector` 的并行任务 | 3 |
+| 本地独立只读子任务 | 6 |
+| 带 `target_selector` 的只读任务 | 4 |
+| 同一目标上的变更 | 1 |
+| 不同目标上的变更 | 2 |
 | 并行任务内部的目标展开 | 1 |
+
+只读和变更不要放进同一波。变更角色会延后，由主 Agent 看到证据后再决定。`ops-coordinator` 只拆解和调度只读角色，不能自己执行变更，也不能再委派另一个调度角色。公开资料交给 `research-analyst`，没有 URL 或「未检索到」的句子不能当出处。指定范围内的修改、调试和测试交给 `code-assistant`。
+
+并行结果里的「证据裁决: 可复核」才能写入结论。「不可采信」和「证据门禁」要写成未取证。两个角色分到同一路径时会标出范围重叠。
 
 调度器会去除完全相同的任务、在停止后取消运行任务并阻止排队任务启动。`parallel_tasks` 内含 `target_selector` 时也会进入多目标风险确认流程。
 
@@ -1929,7 +2007,7 @@ email_from: "deepsentry@example.com"
 
 ### 环境要求
 
-- Go 1.26.9 或更高版本。
+- Go 1.26.11 或更高版本。
 - macOS、Linux 或 Windows。
 - 如需远程模式，需要目标 SSH/Telnet/FTP 可达。
 
@@ -2180,7 +2258,7 @@ build.sh                 一键交叉编译脚本
 
 ## Credits
 
-DeepSentry v2.0.6 Ultimate is developed by [Hx0 Studio](https://hx0studio.com/).
+DeepSentry is developed by [Hx0 Studio](https://hx0studio.com/).
 
 同一工作室的配套产品：
 

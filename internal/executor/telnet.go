@@ -11,8 +11,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"ai-edr/internal/config"
+	"ai-edr/internal/textutil"
 )
 
 const (
@@ -47,23 +49,26 @@ type NetworkDeviceReporter interface {
 }
 
 type TelnetExecutor struct {
-	iacPending     bool
-	negotiation    byte
-	subnegotiation bool
-	subIAC         bool
-	subData        []byte
-	conn           net.Conn
-	reader         *bufio.Reader
-	promptSpec     string
-	promptRE       *regexp.Regexp
-	authPromptRE   *regexp.Regexp
-	prompt         string
-	deviceType     string
-	banner         string
-	enablePassword string
-	loginTimeout   time.Duration
-	commandTimeout time.Duration
-	mu             sync.Mutex
+	rawTransport     bool // Serial is a byte stream, without Telnet IAC negotiation.
+	wakePrompt       bool
+	credentialPrompt func(string, bool) (string, error)
+	iacPending       bool
+	negotiation      byte
+	subnegotiation   bool
+	subIAC           bool
+	subData          []byte
+	conn             net.Conn
+	reader           *bufio.Reader
+	promptSpec       string
+	promptRE         *regexp.Regexp
+	authPromptRE     *regexp.Regexp
+	prompt           string
+	deviceType       string
+	banner           string
+	enablePassword   string
+	loginTimeout     time.Duration
+	commandTimeout   time.Duration
+	mu               sync.Mutex
 }
 
 func newTelnetExecutor(cfg config.Config) (*TelnetExecutor, error) {
@@ -220,6 +225,12 @@ func (t *TelnetExecutor) login(user, pass string) error {
 	var transcript strings.Builder
 	var fullTranscript strings.Builder
 	sentUser, sentPass := false, false
+	started := time.Now()
+	woken := false
+	var credentials []string
+	privateText := func(text string) string {
+		return redactConsoleValues(text, credentials)
+	}
 	for time.Now().Before(deadline) {
 		chunk, err := t.readChunk(deadline)
 		if len(chunk) > 0 {
@@ -227,12 +238,29 @@ func (t *TelnetExecutor) login(user, pass string) error {
 			fullTranscript.WriteString(chunk)
 		}
 		clean := cleanTerminalText(transcript.String())
+		if t.wakePrompt && !woken && !sentUser && !sentPass && time.Since(started) >= 750*time.Millisecond &&
+			(strings.TrimSpace(clean) == "" || strings.Contains(strings.ToLower(clean), "press return") || strings.Contains(strings.ToLower(clean), "press enter")) {
+			if err := t.writeLine(""); err != nil {
+				return err
+			}
+			woken = true
+		}
 		if authFailureRE.MatchString(clean) {
-			return fmt.Errorf("设备拒绝认证；最后响应: %s", diagnosticTail(clean, 320))
+			return fmt.Errorf("设备拒绝认证；最后响应: %s", diagnosticTail(privateText(clean), 320))
 		}
 		if !sentUser && usernamePromptRE.MatchString(clean) {
+			if t.credentialPrompt != nil {
+				waiting := time.Now()
+				var err error
+				user, err = t.credentialPrompt("设备请求登录账号", false)
+				deadline = deadline.Add(time.Since(waiting))
+				if err != nil {
+					return err
+				}
+				credentials = append(credentials, user)
+			}
 			if strings.TrimSpace(user) == "" {
-				return errors.New("设备请求用户名，但 telnet_user 为空")
+				return fmt.Errorf("设备请求用户名，但 %s_user 为空", t.configPrefix())
 			}
 			if err := t.writeLine(user); err != nil {
 				return fmt.Errorf("发送用户名失败: %w", err)
@@ -243,6 +271,16 @@ func (t *TelnetExecutor) login(user, pass string) error {
 		}
 		passwordRequested := passwordPromptRE.MatchString(clean) || (t.authPromptRE != nil && t.authPromptRE.MatchString(clean))
 		if !sentPass && passwordRequested {
+			if t.credentialPrompt != nil {
+				waiting := time.Now()
+				var err error
+				pass, err = t.credentialPrompt("设备请求登录或特权密码", true)
+				deadline = deadline.Add(time.Since(waiting))
+				if err != nil {
+					return err
+				}
+				credentials = append(credentials, pass)
+			}
 			if err := t.writeLine(pass); err != nil {
 				return fmt.Errorf("发送密码失败: %w", err)
 			}
@@ -252,11 +290,11 @@ func (t *TelnetExecutor) login(user, pass string) error {
 		}
 		if prompt := t.detectPrompt(clean); prompt != "" {
 			t.prompt = prompt
-			t.banner = strings.TrimSpace(cleanTerminalText(fullTranscript.String()))
+			t.banner = strings.TrimSpace(privateText(cleanTerminalText(fullTranscript.String())))
 			return nil
 		}
 		if err != nil && !isTimeout(err) {
-			return fmt.Errorf("读取认证响应失败: %w；最后响应: %s", err, diagnosticTail(clean, 320))
+			return fmt.Errorf("读取认证响应失败: %w；最后响应: %s", err, diagnosticTail(privateText(clean), 320))
 		}
 	}
 	clean := cleanTerminalText(transcript.String())
@@ -266,15 +304,33 @@ func (t *TelnetExecutor) login(user, pass string) error {
 	} else if sentPass {
 		stage = "密码已发送，等待命令提示符"
 	}
-	return fmt.Errorf("%s超时 (%s)；请检查 telnet_auth_prompt_regex/telnet_prompt，最后响应: %s", stage, t.loginTimeout, diagnosticTail(clean, 400))
+	return fmt.Errorf("%s超时 (%s)；请检查 %s_auth_prompt_regex/%s_prompt，最后响应: %s", stage, t.loginTimeout, t.configPrefix(), t.configPrefix(), diagnosticTail(privateText(clean), 400))
+}
+
+func (t *TelnetExecutor) configPrefix() string {
+	if t.rawTransport {
+		return "console"
+	}
+	return "telnet"
+}
+
+func (t *TelnetExecutor) transportLabel() string {
+	if t.rawTransport {
+		return "Console"
+	}
+	return "Telnet"
 }
 
 func (t *TelnetExecutor) writeLine(value string) error {
 	if strings.ContainsAny(value, "\r\n") {
-		return fmt.Errorf("Telnet 只接受单行命令/认证值")
+		return fmt.Errorf("%s 只接受单行命令/认证值", t.transportLabel())
 	}
 	_ = t.conn.SetWriteDeadline(time.Now().Add(t.commandTimeout))
-	_, err := io.WriteString(t.conn, value+"\r\n")
+	ending := "\r\n"
+	if t.rawTransport {
+		ending = "\r"
+	}
+	_, err := io.WriteString(t.conn, value+ending)
 	return err
 }
 
@@ -300,7 +356,7 @@ func (t *TelnetExecutor) RunWithStreaming(cmd string, onLine func(string)) (stri
 
 func (t *TelnetExecutor) runCLICommand(cmd string, onLine func(string), timeout time.Duration) (string, error) {
 	if err := t.writeLine(cmd); err != nil {
-		return "", fmt.Errorf("发送 Telnet 命令失败: %w", err)
+		return "", fmt.Errorf("发送 %s 命令失败: %w", t.transportLabel(), err)
 	}
 	deadline := time.Now().Add(timeout)
 	var raw strings.Builder
@@ -316,9 +372,14 @@ func (t *TelnetExecutor) runCLICommand(cmd string, onLine func(string), timeout 
 				matchTail = matchTail[len(matchTail)-32768:]
 			}
 			remaining := maxOutput - raw.Len()
-			if remaining > 0 {
+			if remaining > 0 && !truncated {
 				if len(chunk) > remaining {
-					raw.WriteString(safeUTF8BytePrefix(chunk, remaining))
+					raw.WriteString(chunk[:remaining])
+					prefix := textutil.TrimIncompleteUTF8Tail(raw.String())
+					if len(prefix) < raw.Len() {
+						raw.Reset()
+						raw.WriteString(prefix)
+					}
 					truncated = true
 				} else {
 					raw.WriteString(chunk)
@@ -329,6 +390,9 @@ func (t *TelnetExecutor) runCLICommand(cmd string, onLine func(string), timeout 
 		}
 		clean := cleanTerminalText(raw.String())
 		cleanTail := cleanTerminalText(matchTail)
+		if t.rawTransport && (usernamePromptRE.MatchString(cleanTail) || passwordPromptRE.MatchString(cleanTail) || (t.authPromptRE != nil && t.authPromptRE.MatchString(cleanTail))) {
+			return "设备要求交互认证；本条命令尚未确认完成。", &consoleLoginChallenge{text: matchTail}
+		}
 		if advance, matched := networkPagerAdvance(cleanTail); matched {
 			if _, writeErr := io.WriteString(t.conn, advance); writeErr != nil {
 				return finalizeTelnetOutput(clean, cmd, t.prompt, truncated, maxOutput, false), writeErr
@@ -347,7 +411,7 @@ func (t *TelnetExecutor) runCLICommand(cmd string, onLine func(string), timeout 
 			return finalizeTelnetOutput(clean, cmd, prompt, truncated, maxOutput, true), nil
 		}
 		if err != nil && !isTimeout(err) {
-			return finalizeTelnetOutput(clean, cmd, t.prompt, truncated, maxOutput, false), fmt.Errorf("Telnet 命令读取失败: %w", err)
+			return finalizeTelnetOutput(clean, cmd, t.prompt, truncated, maxOutput, false), fmt.Errorf("%s 命令读取失败: %w", t.transportLabel(), err)
 		}
 	}
 	partial := finalizeTelnetOutput(cleanTerminalText(raw.String()), cmd, t.prompt, truncated, maxOutput, false)
@@ -454,13 +518,15 @@ func cleanCommandOutput(output, cmd, prompt string) string {
 func cleanTerminalText(text string) string {
 	text = stripTelnetIAC(text)
 	text = ansiEscapeRE.ReplaceAllString(text, "")
+	text = textutil.NormalizeUTF8(text)
 	for strings.Contains(text, "\b") {
 		idx := strings.Index(text, "\b")
 		if idx <= 0 {
 			text = text[idx+1:]
 			continue
 		}
-		text = text[:idx-1] + text[idx+1:]
+		_, size := utf8.DecodeLastRuneInString(text[:idx])
+		text = text[:idx-size] + text[idx+1:]
 	}
 	return text
 }
@@ -473,7 +539,7 @@ func diagnosticTail(text string, limit int) string {
 	if len(text) > limit {
 		text = text[len(text)-limit:]
 	}
-	return strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
+	return textutil.NormalizeUTF8(strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " "))
 }
 
 func (t *TelnetExecutor) readChunk(deadline time.Time) (string, error) {
@@ -499,6 +565,9 @@ func (t *TelnetExecutor) readDataByte() (byte, error) {
 		value, err := t.reader.ReadByte()
 		if err != nil {
 			return 0, err
+		}
+		if t.rawTransport {
+			return value, nil
 		}
 		if t.subnegotiation {
 			if t.subIAC {

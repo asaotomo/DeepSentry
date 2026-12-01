@@ -148,6 +148,10 @@ func FormatCatalogDetail(category, query string) string {
 		}
 	}
 	if query != "" {
+		for len(matched) > 3 && catalogTokens(rankedToolText(matched)) > catalogCandidateTokenBudget {
+			matched = matched[:len(matched)-1]
+		}
+		b.WriteString(fmt.Sprintf("候选 %d 个，目录正文约 %d token。未入选的工具用 name 精确加载，不要一次展开全部参数。\n", len(matched), catalogTokens(rankedToolText(matched))))
 		b.WriteString("### 按相关性排序的候选\n")
 		b.WriteString("下一步直接调用最匹配的具体工具；不得再次调用 tool_catalog，也不要用 agent_action 包装已展示的原生工具。\n")
 		for _, item := range matched {
@@ -172,4 +176,29 @@ func FormatCatalogDetail(category, query string) string {
 // FormatFullCatalogPrompt 保留给测试/文档，返回全部启用工具详情。
 func FormatFullCatalogPrompt() string {
 	return FormatCatalogDetail("all", "")
+}
+
+const catalogCandidateTokenBudget = 1800
+
+func catalogTokens(text string) int {
+	ascii, nonASCII := 0, 0
+	for _, r := range text {
+		if r <= 0x7f {
+			ascii++
+		} else {
+			nonASCII++
+		}
+	}
+	return (ascii+2)/3 + nonASCII
+}
+
+func rankedToolText(items []*Tool) string {
+	var b strings.Builder
+	for _, t := range items {
+		if t == nil {
+			continue
+		}
+		fmt.Fprintf(&b, "%s %s %s\n%s\n", t.Name, t.Category, t.Description, FormatToolHelp(t.Name))
+	}
+	return b.String()
 }

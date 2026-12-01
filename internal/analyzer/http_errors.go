@@ -21,6 +21,7 @@ type APIError struct {
 	RetryAfter time.Duration
 	Code       string
 	Type       string
+	detail     string
 }
 
 func (e *APIError) Error() string                  { return fmt.Sprintf("API Error %d: %s", e.StatusCode, e.Message) }
@@ -44,20 +45,52 @@ func (e *APIError) IsQuotaExhausted() bool {
 }
 
 func apiResponseError(status int, headers http.Header, body []byte) *APIError {
-	var detail struct {
-		Error struct {
-			Code string `json:"code"`
-			Type string `json:"type"`
-		} `json:"error"`
+	var envelope struct {
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
 	}
-	_ = json.Unmarshal(body, &detail)
+	_ = json.Unmarshal(body, &envelope)
+	var detail struct{ Code, Type, Message string }
+	if json.Unmarshal(envelope.Error, &detail) != nil && detail.Message == "" {
+		_ = json.Unmarshal(envelope.Error, &detail.Message)
+	}
+	if detail.Message == "" {
+		detail.Message = envelope.Message
+	}
 	requestID := headers.Get("X-Request-Id")
 	if requestID == "" {
 		requestID = headers.Get("Request-Id")
 	}
-	return &APIError{StatusCode: status, Code: security.RedactSensitiveText(truncateStr(detail.Error.Code, 128)), Type: security.RedactSensitiveText(truncateStr(detail.Error.Type, 128)),
+	return &APIError{StatusCode: status, Code: security.RedactSensitiveText(truncateStr(detail.Code, 128)), Type: security.RedactSensitiveText(truncateStr(detail.Type, 128)),
 		Message:   security.RedactSensitiveText(truncateStr(string(body), 500)),
+		detail:    security.RedactSensitiveText(truncateStr(detail.Message, 500)),
 		RequestID: security.RedactSensitiveText(truncateStr(requestID, 128)), RetryAfter: retryAfterHeaders(headers, time.Now())}
+}
+
+func rejectsImageInput(err error) bool {
+	var api *APIError
+	if !errors.As(err, &api) || (api.StatusCode != http.StatusBadRequest && api.StatusCode != http.StatusUnprocessableEntity) {
+		return false
+	}
+	switch strings.ToLower(api.Code) {
+	case "unsupported_image_input", "image_input_not_supported", "image_inputs_not_supported":
+		return true
+	}
+	detail := strings.Join(strings.Fields(strings.ToLower(api.detail)), " ")
+	detail, _, _ = strings.Cut(detail, " - hint:")
+	detail = strings.TrimRight(detail, ".! ")
+	for _, reason := range []string{
+		"does not support image input", "does not support image inputs", "does not support images",
+		"doesn't support image input", "doesn't support image inputs", "doesn't support images",
+		"image input is not supported", "image input is not supported by this model",
+		"image inputs are not supported", "image inputs are not supported by this model",
+		"image_url is only supported by certain models",
+	} {
+		if detail == reason || strings.HasSuffix(detail, " "+reason) {
+			return true
+		}
+	}
+	return false
 }
 
 func retryAfterHeaders(headers http.Header, now time.Time) time.Duration {

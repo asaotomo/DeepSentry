@@ -43,7 +43,7 @@ func fencedSectionHeading(line string) (string, bool) {
 		if !isEmojiCluster(cluster) || strings.TrimSpace(rest) == "" {
 			return "", false
 		}
-		return line[:len(line)-len(trimmed)] + prefix + normalizeMarkdownHeadingText(text), true
+		return line[:len(line)-len(trimmed)] + prefix + normalizeMarkdownHeadingText(markdownInlinePlain(text)), true
 	}
 	return "", false
 }

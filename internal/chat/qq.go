@@ -11,8 +11,11 @@ import (
 	"time"
 )
 
+// qqAPIBase is the unified OpenAPI host from the 2026-08-10 QQ bot changelog.
+const qqAPIBase = "https://api.bot.qq.com"
+
 func (s *Service) qqToken(ctx context.Context, c config.ChatChannel) (string, error) {
-	d, err := apiJSON(ctx, s.client, "POST", "https://bots.qq.com/app/getAppAccessToken", nil, map[string]string{"appId": c.AppID, "clientSecret": secret(c)})
+	d, err := apiJSON(ctx, s.client, "POST", qqAPIBase+"/app/getAppAccessToken", nil, map[string]string{"appId": c.AppID, "clientSecret": secret(c)})
 	if err != nil {
 		return "", err
 	}
@@ -29,7 +32,7 @@ func (s *Service) runQQ(ctx context.Context, c config.ChatChannel, update func(s
 		token, err := s.qqToken(ctx, c)
 		if err == nil {
 			var data map[string]json.RawMessage
-			data, err = apiJSON(ctx, s.client, "GET", "https://api.sgroup.qq.com/gateway", map[string]string{"Authorization": "QQBot " + token}, nil)
+			data, err = apiJSON(ctx, s.client, "GET", qqAPIBase+"/gateway", map[string]string{"Authorization": "QQBot " + token}, nil)
 			if err == nil {
 				gateway := jsonString(data, "url")
 				if !trustedURL(gateway, "wss", "qq.com") {
@@ -187,16 +190,16 @@ func (s *Service) sendQQ(ctx context.Context, c config.ChatChannel, m Message, t
 		seq = qqMessageSeq.Add(1)
 	}
 	body := map[string]any{"content": text, "msg_type": 0, "msg_id": m.ID, "msg_seq": seq}
-	_, err = apiJSON(ctx, s.client, "POST", "https://api.sgroup.qq.com"+path, map[string]string{"Authorization": "QQBot " + token}, body)
+	_, err = apiJSON(ctx, s.client, "POST", qqAPIBase+path, map[string]string{"Authorization": "QQBot " + token}, body)
 	if err == nil || m.ID == "" || !qqPassiveWindowGone(err) {
 		return err
 	}
-	// The passive reply window (group ~5 min, C2C ~60 min) expired. Retry once
+	// The passive reply window (group and C2C, 60 min since 2026-11-17) expired. Retry once
 	// as an active push so a long task still reaches the user. A network-uncertain
 	// failure is excluded above so we never duplicate a message that may have sent.
 	delete(body, "msg_id")
 	delete(body, "msg_seq")
-	if _, aerr := apiJSON(ctx, s.client, "POST", "https://api.sgroup.qq.com"+path, map[string]string{"Authorization": "QQBot " + token}, body); aerr != nil {
+	if _, aerr := apiJSON(ctx, s.client, "POST", qqAPIBase+path, map[string]string{"Authorization": "QQBot " + token}, body); aerr != nil {
 		return aerr
 	}
 	return nil

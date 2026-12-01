@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,10 +33,20 @@ func TestValidateRuntimeConfigRejectsUnsafeOrAmbiguousState(t *testing.T) {
 		{"unknown provider", func(c *Config) { c.Provider = "mystery" }, "provider"},
 		{"bad terminal theme", func(c *Config) { c.TerminalTheme = "sepia" }, "terminal_theme"},
 		{"bad url", func(c *Config) { c.ApiURL = "file:///tmp/model" }, "api_url"},
+		{"missing hostname", func(c *Config) { c.ApiURL = "http://:8080/v1" }, "api_url"},
+		{"zero port", func(c *Config) { c.ApiURL = "http://localhost:0/v1" }, "api_url"},
+		{"excessive port", func(c *Config) { c.ApiURL = "http://localhost:65536/v1" }, "api_url"},
 		{"bad context", func(c *Config) { c.ContextWindowTokens = 2048 }, "context_window_tokens"},
 		{"bad vision mode", func(c *Config) { c.VisionMode = "maybe" }, "vision_mode"},
 		{"negative temperature", func(c *Config) { c.Temperature = -0.1 }, "temperature"},
 		{"excessive temperature", func(c *Config) { c.Temperature = 2.1 }, "temperature"},
+		{"NaN temperature", func(c *Config) { c.Temperature = math.NaN() }, "temperature"},
+		{"NaN parameter count", func(c *Config) { c.ModelParameterB = math.NaN() }, "model_parameter_b"},
+		{"infinite parameter count", func(c *Config) { c.ModelParameterB = math.Inf(1) }, "model_parameter_b"},
+		{"NaN utilization", func(c *Config) { c.ContextUtilization = math.NaN() }, "context_utilization"},
+		{"NaN fallback temperature", func(c *Config) {
+			c.Models = []ModelConfig{{ID: "primary", Role: "primary"}, {ID: "backup", Role: "fallback", Temperature: math.NaN()}}
+		}, "models[1].temperature"},
 		{"bad host key policy", func(c *Config) { c.SSHHostKeyPolicy = "ignore" }, "ssh_host_key_policy"},
 		{"bad ssh device", func(c *Config) { c.SSHDeviceType = "toaster" }, "ssh_device_type"},
 		{"bad ssh prompt regex", func(c *Config) { c.SSHPrompt = "regex:[" }, "ssh_prompt"},

@@ -17,6 +17,103 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// AgentCoreConfigDenial stops the conversational agent from writing the
+// settings that belong to an explicit /settings request. Read-only actions and
+// operational changes such as targets, MCP and Skills are unaffected.
+func AgentCoreConfigDenial(args map[string]string) error {
+	if args == nil {
+		return nil
+	}
+	action := strings.ToLower(strings.TrimSpace(firstNonEmpty(args["action"], args["op"])))
+	switch action {
+	case "replace_yaml", "apply_yaml", "repair":
+		return coreConfigDenied("按刚才的要求修改核心配置")
+	case "set", "set_value":
+		key := firstNonEmpty(args["key"], args["name"])
+		if coreConfigKey(key) {
+			return coreConfigDenied(settingsCommandHint(key, args["value"]))
+		}
+	case "patch":
+		decoder := json.NewDecoder(strings.NewReader(args["changes"]))
+		var changes map[string]any
+		if err := decoder.Decode(&changes); err != nil {
+			return nil
+		}
+		keys := make([]string, 0, len(changes))
+		for key := range changes {
+			if coreConfigKey(key) {
+				keys = append(keys, key)
+			}
+		}
+		sort.Strings(keys)
+		if len(keys) > 0 {
+			return coreConfigDenied(settingsCommandHint(keys[0], fmt.Sprint(changes[keys[0]])))
+		}
+	}
+	return nil
+}
+
+func coreConfigDenied(hint string) error {
+	hint = strings.TrimSpace(hint)
+	if hint == "" {
+		hint = "按刚才的要求修改核心配置"
+	}
+	return fmt.Errorf("主模型、接口地址、API Key、思考模式、上下文、输出预算、图像输入、超时、终端主题、余额显示、智能脱敏和 DeepSeek 扩展属于核心配置，普通对话不能修改。finish 的正文只能是下面这一整行，不要拆成单独的 /settings，不要加解释：/settings %s", hint)
+}
+
+func settingsCommandHint(key, value string) string {
+	key = strings.TrimSpace(key)
+	value = strings.TrimSpace(value)
+	if key == "" {
+		return "按刚才的要求修改核心配置"
+	}
+	lower := strings.ToLower(key)
+	if strings.Contains(lower, "key") || strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") {
+		return "修改 " + key
+	}
+	if value == "" || value == "<nil>" {
+		return "修改 " + key
+	}
+	return "把 " + key + " 改为 " + value
+}
+
+func coreConfigKey(key string) bool {
+	key = strings.ToLower(strings.TrimSpace(key))
+	key = strings.Trim(key, ".")
+	if key == "" {
+		return false
+	}
+	switch key {
+	case "provider", "api_protocol", "api_url", "api_key", "model_name", "model_profile", "temperature",
+		"context_window_tokens", "reserved_output_tokens", "native_tool_limit", "vision_mode",
+		"thinking_mode", "reasoning_effort", "user_id", "llm_timeout_sec", "terminal_theme",
+		"use_native_tools", "search.api_key", "search.base_url",
+		"deepseek_tools.enabled", "deepseek_tools.api_key":
+		return true
+	}
+	base := key
+	if slash := strings.LastIndex(key, "."); slash >= 0 {
+		base = key[slash+1:]
+	}
+	switch base {
+	case "provider", "api_protocol", "api_url", "api_key", "model_name", "model_profile", "temperature",
+		"context_window_tokens", "reserved_output_tokens", "native_tool_limit", "vision_mode",
+		"thinking_mode", "reasoning_effort", "user_id", "llm_timeout_sec", "terminal_theme",
+		"use_native_tools":
+		return true
+	}
+	return strings.HasPrefix(key, "deepseek_tools.") || strings.HasPrefix(key, "balance_query.")
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 // ManageConfig performs controlled config.yaml maintenance for Agent/tool use.
 // Changed files get a timestamped backup before writing; previews and no-ops do not.
 func ManageConfig(args map[string]string) (string, error) {
@@ -906,11 +1003,19 @@ func backupConfig(path string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("创建备份目录失败: %w", err)
 	}
-	name := fmt.Sprintf("config_%s.yaml", time.Now().Format("20060102_150405_000000000"))
-	backupPath := filepath.Join(dir, name)
-	// #nosec G703 -- path 是当前运行时已加载的本机配置，备份文件名由程序固定生成且权限为 0600。
-	if err := os.WriteFile(backupPath, data, 0o600); err != nil {
+	file, err := os.CreateTemp(dir, "config_"+time.Now().Format("20060102_150405")+"_*.yaml")
+	if err != nil {
+		return "", fmt.Errorf("创建备份失败: %w", err)
+	}
+	backupPath := file.Name()
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		_ = os.Remove(backupPath)
 		return "", fmt.Errorf("写入备份失败: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(backupPath)
+		return "", err
 	}
 	return backupPath, nil
 }
@@ -931,6 +1036,10 @@ func reloadManagedConfig(path string) error {
 	}
 	if err := ValidateRuntimeConfig(loaded); err != nil {
 		return fmt.Errorf("配置校验失败: %w", err)
+	}
+	loaded.liveModelCatalog = GlobalConfig.liveModelCatalog
+	if primary := loaded.ConfigForModel(loaded.EffectiveModels()[0]); primary.currentModelCatalog() == nil {
+		loaded.liveModelCatalog = nil
 	}
 	GlobalConfig = loaded
 	return nil
@@ -1576,8 +1685,7 @@ func allowedScalarConfigKey(key string) bool {
 		"archive_max_entries", "archive_max_file_bytes", "archive_max_total_bytes",
 		"scheduler_enabled", "scheduler_store", "scheduler_interval_sec", "scheduler_timezone",
 		"dingtalk_webhook", "dingtalk_secret", "feishu_webhook", "feishu_secret",
-		"email_gateway_url", "email_gateway_token", "email_gateway_header", "email_to", "email_from",
-		"benchmark_base_url", "benchmark_token":
+		"email_gateway_url", "email_gateway_token", "email_gateway_header", "email_to", "email_from":
 		return true
 	default:
 		return false

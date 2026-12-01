@@ -25,7 +25,7 @@ func summaryHistoryProjection(history []Message) []Message {
 		for _, image := range message.Attachments {
 			fmt.Fprintf(&b, "\n[Image evidence]: %s", image.Path)
 		}
-		projected = append(projected, Message{Role: "user", Content: b.String(), Synthetic: true})
+		projected = append(projected, Message{Role: "user", Content: b.String(), Synthetic: true, ProtectedReport: message.ProtectedReport, privacyReferences: message.privacyReferences})
 	}
 	return projected
 }

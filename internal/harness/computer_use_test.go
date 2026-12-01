@@ -75,7 +75,7 @@ func TestComputerUseImageReachesAgentAndVisionIsRequired(t *testing.T) {
 	handleComputerUse(step, &AgentAction{ToolArgs: map[string]string{"action": "release"}})
 }
 func TestComputerUseRiskAndSchema(t *testing.T) {
-	for _, action := range []string{"status", "observe", "query", "stop", "release", "wait"} {
+	for _, action := range []string{"status", "apps", "observe", "query", "stop", "release", "wait"} {
 		risk, _ := classifyToolRisk(AgentAction{Type: ActionTool, ToolName: "computer_use", ToolArgs: map[string]string{"action": action}})
 		if risk != tools.RiskLow {
 			t.Fatalf("%s risk %s", action, risk)

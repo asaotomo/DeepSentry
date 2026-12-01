@@ -345,7 +345,7 @@ func FlowSnapshot(rt Runtime, intervalSec int) (string, error) {
 
 	beforeSet := make(map[string]socketEntry)
 	for _, e := range before {
-		key := fmt.Sprintf("%s:%d->%s:%d", e.LocalIP, e.LocalPort, e.RemoteIP, e.RemotePort)
+		key := fmt.Sprintf("%s %s:%d->%s:%d", e.Proto, e.LocalIP, e.LocalPort, e.RemoteIP, e.RemotePort)
 		beforeSet[key] = e
 	}
 
@@ -356,7 +356,7 @@ func FlowSnapshot(rt Runtime, intervalSec int) (string, error) {
 		if e.State != "ESTABLISHED" {
 			continue
 		}
-		key := fmt.Sprintf("%s:%d->%s:%d", e.LocalIP, e.LocalPort, e.RemoteIP, e.RemotePort)
+		key := fmt.Sprintf("%s %s:%d->%s:%d", e.Proto, e.LocalIP, e.LocalPort, e.RemoteIP, e.RemotePort)
 		if _, exists := beforeSet[key]; !exists {
 			newCount++
 			b.WriteString("  [NEW] " + formatSocket(e) + "\n")
@@ -367,6 +367,41 @@ func FlowSnapshot(rt Runtime, intervalSec int) (string, error) {
 	}
 	b.WriteString(fmt.Sprintf("\n新增连接: %d\n", newCount))
 	return b.String(), nil
+}
+
+func PacketCapture(rt Runtime, intervalSec int) (string, error) {
+	if intervalSec <= 0 {
+		intervalSec = 3
+	}
+	if intervalSec > 10 {
+		intervalSec = 10
+	}
+	if rt.Exec != nil && !rt.IsWindows {
+		cmd := fmt.Sprintf("timeout %d tcpdump -n -c 40 -s 128 2>&1", intervalSec+2)
+		out, err := rt.Exec.Run(cmd)
+		if tcpdumpUsable(out, err) {
+			return fmt.Sprintf("%s tcpdump 有限抓包（最多 40 个包，不是全量流量）\n%s", rt.tag(), truncate(out, 12000)), nil
+		}
+	}
+	out, err := FlowSnapshot(rt, intervalSec)
+	if err != nil {
+		return "", err
+	}
+	return "未取得报文。下面是连接差值，不是抓包:\n\n" + out, nil
+}
+
+func tcpdumpUsable(out string, err error) bool {
+	text := strings.ToLower(out)
+	switch {
+	case strings.Contains(text, "not found"), strings.Contains(text, "command not found"), strings.Contains(text, "没有那个文件"):
+		return false
+	case strings.Contains(text, "permission denied"), strings.Contains(text, "you don't have permission"), strings.Contains(text, "operation not permitted"):
+		return false
+	}
+	if err != nil && strings.TrimSpace(out) == "" {
+		return false
+	}
+	return strings.Contains(text, "listening on") || strings.Contains(out, " IP ") || (err == nil && strings.TrimSpace(out) != "")
 }
 
 func validateHost(host string) error {

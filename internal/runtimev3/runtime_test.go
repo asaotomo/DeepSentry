@@ -101,6 +101,35 @@ func TestRegistryAndLegacyAdapter(t *testing.T) {
 	}
 }
 
+func TestLegacyAdapterDoesNotInferIdempotencyFromLowRisk(t *testing.T) {
+	for _, name := range []string{"settings_apply", "media_process", "chat_send_file", "task_context"} {
+		info, err := (LegacyToolAdapter{Name: name}).Info(context.Background())
+		if err != nil || info.Idempotent {
+			t.Fatalf("%s mutation was classified as repeatable: %v", name, err)
+		}
+	}
+	adapter := LegacyToolAdapter{Name: "task_context"}
+	read, err := adapter.InfoForCall(context.Background(), json.RawMessage(`{"action":"read"}`))
+	if err != nil || !read.Idempotent || read.ConcurrencyKey != "task-context" {
+		t.Fatal("read action policy not resolved")
+	}
+	update, err := adapter.InfoForCall(context.Background(), json.RawMessage(`{"action":"update"}`))
+	if err != nil || update.Idempotent {
+		t.Fatal("state update is not a repeatable read")
+	}
+}
+
+func TestToolExecutorNeverStartsAlreadyCancelledMutations(t *testing.T) {
+	var active, peak atomic.Int32
+	registry := NewToolRegistry(concurrencyProbeTool{info: ToolInfo{Name: "mutation", RiskLevel: "low", Idempotent: false}, active: &active, peak: &peak})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	results := (&ToolExecutor{Registry: registry}).ExecuteBatch(ctx, []ToolCall{{ID: "write", Name: "mutation"}})
+	if peak.Load() != 0 || len(results) != 1 || !errors.Is(results[0].Err, context.Canceled) {
+		t.Fatal("cancelled mutation was dispatched")
+	}
+}
+
 func TestEventSinksAndToolExecutorErrors(t *testing.T) {
 	seen := 0
 	good := EventSinkFunc(func(context.Context, RunEvent) error { seen++; return nil })

@@ -3,7 +3,7 @@
 # 支持 api_protocol: auto | openai_chat | anthropic_messages | openai_responses
 
 # 各 provider 的内置预设模型（model_name 留空时自动使用；可随时显式覆盖）:
-#   openai: gpt-6-astra (GPT-6 Astra) | anthropic: claude-opus-5-5 | google: gemini-3.8-flash
+#   openai: gpt-6.2-astra (GPT-6.2 Astra) | anthropic: claude-opus-5-5 | google: gemini-3.8-flash
 #   deepseek: deepseek-flash | qwen: qwen3.8-max | hunyuan/tencent_hy: hy4-preview
 #   qianfan: qianfan-code-latest | volcengine: ark-code-latest | teleai/ctyun: GLM-5-Pro
 #   minimax: MiniMax-M3 | glm: glm-5.3-flash | mimo Token Plan / MiMo Claw: mimo-v2.6-pro
@@ -40,6 +40,23 @@ trace_dir: reports/traces
 # TUI 主题。auto 会探测终端背景明暗并自动选择高对比色板；
 # 远程终端无法正确响应背景查询时，可固定为 dark 或 light。
 terminal_theme: auto                    # auto | dark | light
+
+# 智能脱敏：推荐关闭，由用户按任务需要选择。开启后先在本机建立映射，
+# 给主模型发送替换值，工具参数及回复在本机还原；地址段推理可能受影响。
+# 缺少 enabled 时兼容已有本机脱敏开关；此处显式设置优先。
+privacy:
+  enabled: false
+  engine: rules                         # rules 正则映射 | local_ai 本地 AI 识别 + 正则补充
+  local_ai:
+    provider: lmstudio                   # lmstudio | ollama | vllm | custom
+    api_url: http://127.0.0.1:1234/v1     # Ollama: http://127.0.0.1:11434；vLLM: http://127.0.0.1:8000/v1
+    model_name: ""                       # 服务实际加载的模型 ID，独立于主模型
+    api_key: ""                          # 可留空；环境变量 DEEPSENTRY_PRIVACY_LOCAL_AI_API_KEY
+    timeout_sec: 20                      # 本轮本地识别总等待上限 1–120 秒
+    max_input_bytes: 65536               # 新文本扫描预算；历史缓存不重复推理
+    on_failure: rules                    # rules 回退正则继续（识别范围可能不同）| pause 暂停
+# 小模型也会漏识别、误判并增加延迟，不能保证任意模型完全无损。
+# 自定义地址若指向远端，待识别文本会发送到该地址，请按实际数据边界配置。
 
 # 可选模型链；未配置时继续使用上方单模型字段。只能有一个 primary，
 # fallback 按配置顺序尝试。每个 endpoint 的空字段继承上方配置。
@@ -78,15 +95,15 @@ terminal_theme: auto                    # auto | dark | light
 # 模型能力与上下文适配。auto 会分别处理本地小模型和云端长上下文模型。
 model_profile: auto                 # auto | compact | balanced | full
 model_parameter_b: 0                # 可选：参数量（B）；模型名含 14b/70b 时可自动识别
-context_window_tokens: 0            # 0=启动时查询 LM Studio/Ollama 已加载实例的实际窗口；其他服务回退安全默认
+context_window_tokens: 0            # 0=启动时读取服务商目录或本地实例的上下文；服务未报告时使用预设或安全默认
 context_utilization: 0              # 0=自动；可选 0.40~0.90，为输出和 provider 开销留余量
 reserved_output_tokens: 0           # 0=自动；DeepSeek 思考 64K、max 128K、非思考 16K；其它模型按窗口
 history_budget_tokens: 0            # 0=48K 工作历史；正数=自定义预算；-1=按模型容量（长任务更费 token）
 subagent_history_budget_tokens: 0   # 0=子 Agent 16K；正数=独立预算；-1=按模型容量
 native_tool_limit: 0                # 0=按需选择；compact=8, balanced=20, full=16；另有3个固定入口
-vision_mode: auto                   # auto|enabled|disabled；本地视觉模型向导会检测并确认；手动配置时 auto 按目录/名称保守识别
+vision_mode: auto                   # auto|enabled|disabled；云端自动模式优先使用实时目录，本地模型可在向导中确认
 # auto 已精确识别：deepseek-flash、deepseek-v4-flash-vision-exp、glm-5.3-flash、
-# MiniMax-M3、mimo-v2.6-pro、gpt-6-astra / gpt-6-sol / gpt-6-luna、grok-4.7、gpt-5.6、claude-opus-5-5、
+# MiniMax-M3、mimo-v2.6-pro、gpt-6.2-astra / gpt-6.2-sol / gpt-6.1-terra / gpt-6-luna、grok-4.7、gpt-5.6、claude-opus-5-5、
 # claude-sonnet-5、claude-haiku-4-5、gemini-3.8-flash、qwen3.8-max。
 # 已知纯文本变体不会因同厂商而误开图片；代理/自定义模型无法识别时再显式设 enabled。
 # 例：Gemini 1M 可显式填 1048576。本地服务使用实际加载窗口而非模型卡理论上限；
@@ -103,6 +120,10 @@ user_id: ""                         # 可选：DeepSeek 账号内用户隔离与
 # DeepSeek 联网搜索（官方 Search API，POST /v1/tools/search）。
 # 默认对 DeepSeek 主模型开启；工具按需加载，只在 Agent 需要实时网页证据时调用。
 # TUI 可用 /search on|off 热切换；成功请求按 5 元/1000 次计费，条数不影响单次价格。
+deepseek_tools:
+  enabled: false                # 为全屏终端 /media 启用 DeepSeek 扩展能力
+  api_key: ""                   # 启用时必填。主模型继续使用自己的 provider、model_name、api_key
+
 search:
   enabled: true                 # false 或 /search off 可完全关闭；关闭后 web_search 不出现在工具目录
   base_url: ""                  # 留空：DeepSeek 主模型使用 https://api.deepseek.com
@@ -120,7 +141,7 @@ use_native_tools: true
 # enabled_tools: ["read_log", "net_connections", "process_list", "proc_socket_map", "sqlite_inspect", "db_config_audit", "secret_scan"]
 # 对生产环境较敏感的远程探测/传输/转发可禁用:
 # disabled_tools: ["nmap_scan", "packet_capture", "service_fingerprint", "redis_probe", "mysql_probe", "postgres_probe", "oracle_probe", "cidr_scan", "script_run", "file_upload", "archive_extract", "tcp_forward", "socks5_proxy", "http_proxy"]
-llm_timeout_sec: 120
+llm_timeout_sec: 120            # 单次模型请求的最长等待时间，0 使用默认值
 llm_retries: 3
 ssh_command_timeout_sec: 90
 ssh_max_output_bytes: 524288   # SSH 单命令回传上限（字节），超出截断不报错；大日志请配合 head/tail/wc
@@ -175,15 +196,18 @@ email_gateway_header: Authorization
 email_to: ""
 email_from: ""
 
-# TSecBench 跑分平台（可选）：配置后 agent 可直接通过内置 tsecbench 工具拉题、启动容器、提交 flag、关闭容器。
-# 也兼容大写 YAML key: BENCHMARK_BASE_URL / BENCHMARK_TOKEN，以及环境变量 BENCHMARK_BASE_URL / BENCHMARK_TOKEN。
-benchmark_base_url: ""
-benchmark_token: ""
-
 # 目标连接模式：local | ssh | telnet | ftp
 # 发布模板默认 local，避免复制后误连外部主机。切换远程模式时再填写对应 host。
 # 为空时兼容旧配置：优先 ssh_host，其次 telnet_host / ftp_host，否则本地模式。
-target_protocol: local                   # local|ssh|sftp|telnet|ftp；sftp 复用 ssh_* 认证字段
+target_protocol: local                   # local|ssh|sftp|telnet|ftp|console；sftp 复用 ssh_* 认证字段
+console_port: ""                        # Console 串口路径或 Windows COM 口，留空自动选择
+console_baud: 0                         # 0 表示被动识别，也可指定 9600、115200 等
+console_device_type: auto               # AI 按厂商 CLI 排查；可选 huawei/h3c/ruijie/cisco/fortinet/linux 等
+console_prompt: ""                      # 登录后提示符，留空识别；正则用 regex: 前缀
+console_auth_prompt_regex: ""           # 非标准密码提示正则，通常留空
+console_login_timeout_sec: 20           # 等待设备响应；用户输入凭据的时间不计入
+console_command_timeout_sec: 90         # 等待命令返回提示符
+# Console 设备实际要求账号/密码时，在本机私有输入框填写，不保存、不发给模型。
 
 # SSH 远程模式（无端口时默认 :22）
 ssh_host: ""                              # 例："192.0.2.10:22"（文档保留地址）
@@ -306,7 +330,7 @@ ftp_transfer_timeout_sec: 90
 #     required: false
 #     disabled: false
 #
-# FofaMap v2.0.1 MCP 深度适配（先在 FofaMap 目录运行 fofamap init，将密钥保存到系统钥匙串）：
+# FofaMap MCP（已验证 v2.0.2，路径换成本机对应版本；密钥由 FofaMap 管理）：
 #   - name: fofamap
 #     type: stdio
 #     # 使用绝对路径，避免 GUI/服务进程没有继承 shell PATH。
@@ -318,12 +342,12 @@ ftp_transfer_timeout_sec: 90
 #     required: false
 #     disabled: false
 #
-# HawkEye 扩展 1.0.7 / MCP Server 1.0.14 深度适配示例（路径换成本机实际位置）：
+# HawkEye MCP（使用与扩展配套的服务文件；/mcp status 显示实际服务版本）：
 #   - name: hawkeye
 #     type: stdio
 #     command: node
 #     args:
-#       - /absolute/path/DeepSentry-deepagent/hawkeye-mcp-server.mjs
+#       - /absolute/path/HawkEye/mcp-server/hawkeye-mcp-server.mjs
 #       - --profile
 #       - full
 #     # 0/省略 = DeepSentry 客户端超时略高于 Server：Research 205s，

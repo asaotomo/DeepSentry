@@ -2,6 +2,8 @@ package chat
 
 import (
 	"ai-edr/internal/config"
+	"ai-edr/internal/ui"
+	"ai-edr/internal/webui"
 	"context"
 	"crypto/rand"
 	_ "embed"
@@ -117,7 +119,7 @@ func Setup(ctx context.Context, cfg config.ChatConfig, run Runner) error {
 		action := strings.TrimPrefix(r.URL.Path, prefix)
 		if action == "" && r.Method == "GET" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = io.WriteString(w, setupHTML)
+			_, _ = io.WriteString(w, webui.Render(setupHTML, ui.WebTheme(config.GlobalConfig.TerminalTheme)))
 			return
 		}
 		if r.Method != "POST" {

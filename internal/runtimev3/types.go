@@ -41,9 +41,10 @@ type Message struct {
 }
 
 type ToolCall struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
+	ID        string                     `json:"id"`
+	Name      string                     `json:"name"`
+	Arguments json.RawMessage            `json:"arguments"`
+	Extra     map[string]json.RawMessage `json:"extra,omitempty"`
 }
 
 type ToolResult struct {

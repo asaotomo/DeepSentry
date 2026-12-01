@@ -41,6 +41,15 @@ func TestToolScheduleReadWavesAndWriteBarrier(t *testing.T) {
 	}
 }
 
+func TestSettingsChangesAreOrderedEvenThoughLowApprovalRisk(t *testing.T) {
+	for _, decision := range []string{`{"action":"privacy_on"}`, `{"action":"remember_pattern"}`, `{"action":"privacy_status"}`} {
+		class := classifyBatchExecution(&StepContext{}, ToolCallAction{Name: "settings_apply", Args: map[string]string{"decision": decision}})
+		if class.parallel {
+			t.Fatal("settings change could race preceding actions")
+		}
+	}
+}
+
 func TestToolScheduleSameResourceOrderAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

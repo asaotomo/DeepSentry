@@ -216,7 +216,7 @@ func isStopped(stop <-chan struct{}) bool {
 }
 
 func NewEphemeralExecutor(target config.TargetConfig) (Executor, error) {
-	cfg := config.GlobalConfig
+	cfg := config.CurrentConfig()
 	switch strings.ToLower(strings.TrimSpace(target.Protocol)) {
 	case "ssh", "sftp":
 		cfg.TargetProtocol = "ssh"
@@ -307,8 +307,26 @@ func uploadWithExecutor(exe Executor, localPath, remotePath string) (string, err
 	}
 }
 
+const fleetOutputLimit = 2000
+
+// HostInspectionSkipReason reports why a target must not receive the Linux
+// host-inspection command. An empty reason means the command may run.
+func HostInspectionSkipReason(target config.TargetConfig) string {
+	switch strings.ToLower(strings.TrimSpace(target.Protocol)) {
+	case "ftp", "sftp":
+		return "文件协议不执行主机命令，请用 fleet_file 或 inspection.devices"
+	}
+	switch normalizeDeviceType(target.DeviceType) {
+	case "", "auto", "linux", "generic":
+		return ""
+	default:
+		return "网络设备不执行 Linux 采集命令，请配置 inspection.devices"
+	}
+}
+
 func FormatFleetResults(results []FleetResult) string {
 	var b strings.Builder
+	b.WriteString(formatFleetRollup(results))
 	success := 0
 	for _, r := range results {
 		if r.Success {
@@ -327,11 +345,96 @@ func FormatFleetResults(results []FleetResult) string {
 			b.WriteString("error: " + r.Error + "\n")
 		}
 		if strings.TrimSpace(r.Output) != "" {
-			b.WriteString(truncateFleetOutput(r.Output, 2000) + "\n")
+			b.WriteString(truncateFleetOutput(r.Output, fleetOutputLimit) + "\n")
 		}
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+func formatFleetRollup(results []FleetResult) string {
+	var ok, empty, failed, canceled, truncated int
+	type failureGroup struct {
+		reason string
+		names  []string
+	}
+	groups := map[string]*failureGroup{}
+	var order []string
+	var table []string
+	table = append(table, "| 目标 | 协议 | 状态 | 耗时 | 说明 |", "| --- | --- | --- | --- | --- |")
+	for _, r := range results {
+		name := firstNonEmpty(r.Target.Name, r.Target.Host, "未命名目标")
+		status := "成功"
+		note := ""
+		switch {
+		case strings.Contains(r.Error, "取消"):
+			canceled++
+			status = "已取消"
+			note = oneLine(r.Error, 80)
+		case !r.Success:
+			failed++
+			status = "失败"
+			note = oneLine(r.Error, 80)
+			key := oneLine(r.Error, 160)
+			if key == "" {
+				key = "无错误文本"
+			}
+			group := groups[key]
+			if group == nil {
+				group = &failureGroup{reason: key}
+				groups[key] = group
+				order = append(order, key)
+			}
+			group.names = append(group.names, name)
+		case strings.TrimSpace(r.Output) == "":
+			empty++
+			status = "成功但无输出"
+			note = "没有可引用的命令输出"
+		default:
+			ok++
+			if len(strings.TrimSpace(r.Output)) > fleetOutputLimit {
+				truncated++
+				note = "原文已截断，结论只能引用保留下来的部分"
+			}
+		}
+		table = append(table, fmt.Sprintf("| %s | %s | %s | %s | %s |",
+			mdFleetCell(name), mdFleetCell(r.Target.Protocol), status, r.Duration.Round(time.Millisecond), mdFleetCell(note)))
+	}
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("【批量汇总】目标 %d · 成功 %d · 成功但无输出 %d · 失败 %d · 已取消 %d · 输出已截断 %d\n",
+		len(results), ok, empty, failed, canceled, truncated))
+	if len(order) > 0 {
+		b.WriteString("相同失败：\n")
+		for _, key := range order {
+			group := groups[key]
+			b.WriteString("- " + fmt.Sprintf("%d 台 %s：%s", len(group.names), group.reason, joinFleetNames(group.names)) + "\n")
+		}
+	}
+	b.WriteString("空输出、失败和已取消不能写成正常。本汇总只统计命令是否返回，不判断磁盘、内存、端口或告警是否健康；那些结论必须引用下方对应主机的原始输出。\n")
+	b.WriteString(strings.Join(table, "\n"))
+	b.WriteString("\n\n")
+	return b.String()
+}
+
+func joinFleetNames(names []string) string {
+	const maxShown = 8
+	if len(names) <= maxShown {
+		return strings.Join(names, "、")
+	}
+	return strings.Join(names[:maxShown], "、") + fmt.Sprintf(" 等 %d 台", len(names))
+}
+
+func oneLine(s string, limit int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" || utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:limit]) + "…"
+}
+
+func mdFleetCell(s string) string {
+	return strings.NewReplacer("|", "\\|", "\n", " ").Replace(s)
 }
 
 func firstNonEmpty(vals ...string) string {

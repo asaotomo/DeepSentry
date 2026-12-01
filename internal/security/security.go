@@ -488,8 +488,8 @@ func isDangerousToken(token string) bool {
 
 // SafeExecV3 执行命令的安全封装
 func SafeExecV3(cmd string) (string, error) {
-	if executor.Current == nil {
+	if executor.Active() == nil {
 		return "", fmt.Errorf("执行器未初始化")
 	}
-	return executor.Current.Run(cmd)
+	return executor.Active().Run(cmd)
 }

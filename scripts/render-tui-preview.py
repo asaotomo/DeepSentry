@@ -13,6 +13,25 @@ import regex
 from wcwidth import wcswidth
 
 
+# Default Windows Terminal/console Campbell palette. This lets compatibility
+# previews show the same 16-color SGR actually emitted by the legacy renderer.
+ANSI16 = [(12, 12, 12), (197, 15, 31), (19, 161, 14), (193, 156, 0),
+          (0, 55, 218), (136, 23, 152), (58, 150, 221), (204, 204, 204),
+          (118, 118, 118), (231, 72, 86), (22, 198, 12), (249, 241, 165),
+          (59, 120, 255), (180, 0, 158), (97, 214, 214), (242, 242, 242)]
+
+
+def indexed_color(index):
+    if index < 16:
+        return ANSI16[index]
+    if index < 232:
+        levels = [0, 95, 135, 175, 215, 255]
+        value = index - 16
+        return levels[value // 36], levels[value // 6 % 6], levels[value % 6]
+    shade = 8 + 10 * (index - 232)
+    return shade, shade, shade
+
+
 def render(path: Path, target: Path) -> None:
     theme = "light" if path.name.startswith("light") else "dark"
     bg = (247, 248, 252) if theme == "light" else (26, 27, 38)
@@ -46,9 +65,16 @@ def render(path: Path, target: Path) -> None:
                         state["fg"] = fg
                     elif n == 49:
                         state["bg"] = bg
+                    elif 30 <= n <= 37 or 90 <= n <= 97:
+                        state["fg"] = ANSI16[n - 30 if n < 90 else n - 90 + 8]
+                    elif 40 <= n <= 47 or 100 <= n <= 107:
+                        state["bg"] = ANSI16[n - 40 if n < 100 else n - 100 + 8]
                     elif n in (38, 48) and i + 4 < len(codes) and codes[i + 1] == 2:
                         state["fg" if n == 38 else "bg"] = tuple(codes[i + 2:i + 5])
                         i += 4
+                    elif n in (38, 48) and i + 2 < len(codes) and codes[i + 1] == 5:
+                        state["fg" if n == 38 else "bg"] = indexed_color(codes[i + 2])
+                        i += 2
                     i += 1
                 continue
             for cluster in regex.findall(r"\X", token):
@@ -57,7 +83,7 @@ def render(path: Path, target: Path) -> None:
                     continue
                 x, y = inset + col * cell, inset + row * row_h
                 draw.rectangle((x, y, x + width * cell - 1, y + row_h - 1), fill=state["bg"])
-                is_emoji = any(0x1F000 <= ord(r) <= 0x1FAFF or ord(r) in (0x2699, 0x26A0) for r in cluster)
+                is_emoji = any(0x1F000 <= ord(r) <= 0x1FAFF or 0x2600 <= ord(r) <= 0x27BF or ord(r) in (0xFE0F, 0x20E3) for r in cluster)
                 font = emoji if is_emoji else cjk if any(ord(r) > 0x2E80 for r in cluster) else mono
                 kwargs = {"embedded_color": True} if is_emoji else {}
                 draw.text((x, y + 2), cluster, font=font, fill=state["fg"], stroke_width=0 if is_emoji or not state["bold"] else 1, **kwargs)

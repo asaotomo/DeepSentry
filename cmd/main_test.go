@@ -126,7 +126,8 @@ func TestWizardProviderOptionsMapToBuiltInPresets(t *testing.T) {
 			t.Fatalf("wizardProviderID(%q) = %q, want %q", label, got, wantID)
 		}
 		preset, ok := config.FindProvider(wantID)
-		if !ok || preset.APIURL == "" || (preset.Model == "" && !config.IsLocalProvider(wantID)) {
+		selectsFromCatalog := config.IsLocalProvider(wantID) || wantID == string(config.ProviderOpenRouter)
+		if !ok || preset.APIURL == "" || (preset.Model == "" && !selectsFromCatalog) {
 			t.Fatalf("wizard option %q has no complete preset: %+v", label, preset)
 		}
 		found := false

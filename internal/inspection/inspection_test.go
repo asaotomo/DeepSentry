@@ -415,3 +415,42 @@ func TestInventoryDoesNotRequireCSSOrExposePasswords(t *testing.T) {
 		t.Fatalf("inventory invalid: %v", err)
 	}
 }
+
+func TestFleetMarkdownWordUsesReportTitleAndStatusColors(t *testing.T) {
+	cfg := fixtureConfig(t)
+	src := filepath.Join(t.TempDir(), "fleet.md")
+	body := "# 多主机巡检报告\n\n只读采集。成功只表示命令返回了输出。\n\n| 目标 | 协议 | 状态 | 耗时 | 说明 |\n| --- | --- | --- | --- | --- |\n| web-01 | ssh | 成功 | 20ms | |\n| web-02 | ssh | 成功但无输出 | 15ms | 没有可引用的命令输出 |\n| db-02 | ssh | 失败 | 40ms | connection reset |\n"
+	if err := os.WriteFile(src, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := CompileMarkdown(cfg, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.OpenReader(report.Word)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	var document string
+	for _, f := range z.File {
+		if f.Name != "word/document.xml" {
+			continue
+		}
+		r, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(r)
+		r.Close()
+		document = string(b)
+	}
+	for _, want := range []string{"多主机巡检报告", "成功但无输出", docxAlert, docxFail, `w:w="2200"`} {
+		if !strings.Contains(document, want) {
+			t.Fatalf("word missing %q", want)
+		}
+	}
+	if strings.Contains(document, "安全设备巡检报告") {
+		t.Fatal("cover still uses the generic device title")
+	}
+}

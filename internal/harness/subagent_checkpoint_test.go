@@ -83,10 +83,10 @@ func TestSubAgentResumesAfterCompletedToolWithoutReplayingIt(t *testing.T) {
 		if !strings.Contains((*opts.History)[len(*opts.History)-1].Content, "verified output") {
 			t.Fatalf("resumed model did not receive completed tool result: %#v", *opts.History)
 		}
-		return analyzer.AgentResponse{Action: "finish", FinalReport: "done from checkpoint"}, nil
+		return analyzer.AgentResponse{Action: "finish", FinalReport: "done from checkpoint\n证据: hostname\n不确定项: 无"}, nil
 	}
 	out, err = second.Run(spec, "inspect host", collector.SystemContext{}, true)
-	if err != nil || out != "done from checkpoint" || exec.calls != 1 {
+	if err != nil || out != "done from checkpoint\n证据: hostname\n不确定项: 无" || exec.calls != 1 {
 		t.Fatalf("resumed run out=%q err=%v calls=%d", out, err, exec.calls)
 	}
 }
@@ -119,7 +119,7 @@ func TestSubAgentUncertainActionIsNotReplayed(t *testing.T) {
 		if !strings.Contains((*opts.History)[len(*opts.History)-1].Content, "不要直接重放修改") {
 			t.Fatalf("missing verify-before-retry instruction: %#v", *opts.History)
 		}
-		return analyzer.AgentResponse{Action: "finish", FinalReport: "needs read-only verification"}, nil
+		return analyzer.AgentResponse{Action: "finish", FinalReport: "needs read-only verification\n证据: 未取证\n不确定项: 结果未确认"}, nil
 	}
 	if _, err := second.Run(spec, "change setting", collector.SystemContext{}, true); err != nil || exec.calls != 1 {
 		t.Fatalf("uncertain command replayed: err=%v calls=%d", err, exec.calls)
@@ -178,7 +178,7 @@ func TestParentResumeContinuesSavedChildAndAcknowledgesCompletion(t *testing.T) 
 			if !strings.Contains((*opts.History)[len(*opts.History)-1].Content, "verified output") {
 				t.Fatalf("parent resumed child without its saved result: %#v", *opts.History)
 			}
-			return analyzer.AgentResponse{Action: "finish", FinalReport: "child resumed"}, nil
+			return analyzer.AgentResponse{Action: "finish", FinalReport: "child resumed\n证据: hostname\n不确定项: 无"}, nil
 		}
 		return runner
 	}

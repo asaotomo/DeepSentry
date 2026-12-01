@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -30,6 +31,8 @@ import (
 	"ai-edr/internal/inspection"
 	"ai-edr/internal/logger"
 	"ai-edr/internal/mcp"
+	"ai-edr/internal/modelservice"
+	"ai-edr/internal/operatorcli"
 	"ai-edr/internal/scheduler"
 	"ai-edr/internal/tools"
 	"ai-edr/internal/tui"
@@ -40,6 +43,15 @@ import (
 	"golang.org/x/term"
 )
 
+func init() {
+	builtin.SettingsExecutor = func(ctx context.Context, request, decision string) (string, error) {
+		return operatorcli.ExecuteSettings(ctx, config.GlobalConfig, request, decision)
+	}
+	builtin.MediaExecutor = func(ctx context.Context, request string) (string, error) {
+		return operatorcli.RunMediaRequest(ctx, config.OperatorRuntimeSnapshot(config.GlobalConfig), request, time.Now())
+	}
+}
+
 func main() {
 	os.Exit(runCLI())
 }
@@ -47,6 +59,15 @@ func main() {
 func runCLI() (exitCode int) {
 	// 1. 跨平台控制台初始化
 	enableWindowsANSI()
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "console":
+			configureSurveyCompatibility()
+			return operatorcli.RunConsole(os.Args[2:], askOne)
+		case "model":
+			return operatorcli.RunModel(os.Args[2:])
+		}
+	}
 	defer boundedCleanup("MCP", 3*time.Second, mcp.CloseAll)
 	defer boundedCleanup("浏览器会话", 2*time.Second, builtin.CloseBrowserSessions)
 
@@ -202,7 +223,7 @@ func runCLI() (exitCode int) {
 	err := config.InitConfig(*configFile)
 	needWizard := *reconf
 	if err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
+		if _, ok := err.(viper.ConfigFileNotFoundError); ok || (*reconf && errors.Is(err, os.ErrNotExist)) {
 			needWizard = true
 		} else {
 			fmt.Printf("%s配置文件加载失败: %v\n", ui.Prefix("❌", "[ERR]"), err)
@@ -235,6 +256,10 @@ func runCLI() (exitCode int) {
 		fmt.Println(ui.Prefix("⚠️", "[WARN]") + "未检测到配置文件或请求重新初始化，进入向导模式...")
 		ui.DisableMouseTracking()
 		if err := runElegantWizard(); err != nil {
+			if errors.Is(err, errWizardExit) {
+				fmt.Println(errWizardExit)
+				return 0
+			}
 			fmt.Printf("%s向导中断: %v\n", ui.Prefix("❌", "[ERR]"), err)
 			ui.Exit(1)
 		}
@@ -257,13 +282,6 @@ func runCLI() (exitCode int) {
 		// config.yaml. Detached WebShell children receive the original args.
 		config.GlobalConfig.ControllerProxy = startupProxy
 	}
-	if config.IsLocalProvider(config.GlobalConfig.Provider) &&
-		(config.GlobalConfig.ContextWindowTokens <= 0 || !config.GlobalConfig.UseNativeTools) {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		_, _ = config.ApplyLocalRuntimeContext(ctx, &config.GlobalConfig)
-		cancel()
-	}
-
 	if *inspectRun {
 		if *chatMode || *chatSetup || *chatSetupCLI || *chatStop || *schedulerMode || explicitOneShot {
 			fmt.Println("--inspect 不能与其他运行模式同用")
@@ -476,9 +494,14 @@ func runCLI() (exitCode int) {
 		printWebShellDetachedNotice(reportPath, progressPath, statusPath, latestPath)
 		return
 	}
+	if !*schedulerMode {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		_ = config.GlobalConfig.RefreshPrimaryCatalog(ctx)
+		cancel()
+	}
 
-	// 5. 初始化执行环境
-	if *jsonOutput {
+	// 5. 初始化执行环境。模式切换行必须在 Init 之前关掉，否则会写进 --quiet / --reply-final 的标准输出。
+	if *jsonOutput || *quiet {
 		executor.SetModeOutputEnabled(false)
 	}
 	for {
@@ -490,16 +513,54 @@ func runCLI() (exitCode int) {
 			}
 			fmt.Printf("%s正在连接 Telnet %s（登录超时 %ds）...\n", ui.Prefix("🔌", "[TELNET]"), config.GlobalConfig.TelnetHost, loginTimeout)
 		}
+		executionConfig := config.GlobalConfig
 		if *tuiMode {
 			out := captureStdout(func() {
-				err = executor.Init(config.GlobalConfig)
+				err = executor.InitWithConsoleAuth(executionConfig, promptConsoleCredential)
 			})
 			absorbStartupOutput(&startup, out)
 		} else {
-			err = executor.Init(config.GlobalConfig)
+			err = executor.InitWithConsoleAuth(executionConfig, promptConsoleCredential)
 		}
 		if err == nil {
 			break
+		}
+		if executionConfig.IsConsoleProfile() {
+			if nonInteractive || !isInteractiveTerminal() {
+				emitInitFailure(*jsonOutput, "console_connect_failed", err.Error())
+				return 1
+			}
+			fmt.Printf("%sConsole 连接失败: %v\n", ui.Prefix("❌", "[ERR]"), err)
+			var choice string
+			if askErr := askOne(&survey.Select{Message: "Console 连接（选择重连、修改或本次使用本机）:", Options: []string{"重新连接（保留当前配置）", "修改串口配置（端口、速率和登录信息）", "以本机模式继续使用（仅本次，保留串口配置）", "退出程序"}}, &choice); askErr != nil {
+				return 1
+			}
+			if strings.HasPrefix(choice, "以本机模式") {
+				config.GlobalConfig = localSessionConfig(executionConfig)
+				const notice = "本次已选择本机模式：Agent 操作当前电脑，已保存的串口配置保留，下次启动仍可连接。"
+				if *tuiMode {
+					startup.Notices = append(startup.Notices, notice)
+				} else {
+					fmt.Println(ui.Prefix("💻", "[LOCAL]") + notice)
+				}
+				continue
+			}
+			if strings.HasPrefix(choice, "重新连接") {
+				continue
+			}
+			if strings.HasPrefix(choice, "修改串口配置") {
+				if err := configureConsole(); err != nil {
+					if errors.Is(err, errWizardExit) {
+						continue
+					}
+					return 1
+				}
+				if err := saveWizardConfig(nil); err != nil {
+					return 1
+				}
+				continue
+			}
+			return 1
 		}
 		if isTelnetTarget {
 			if nonInteractive || !isInteractiveTerminal() {
@@ -520,6 +581,9 @@ func runCLI() (exitCode int) {
 			switch {
 			case strings.Contains(choice, "修改 Telnet"):
 				if wizardErr := runTelnetWizard(); wizardErr != nil {
+					if errors.Is(wizardErr, errWizardExit) {
+						continue
+					}
 					fmt.Printf("%sTelnet 配置向导已中止: %v\n", ui.Prefix("❌", "[ERR]"), wizardErr)
 					ui.Exit(1)
 					return
@@ -569,6 +633,9 @@ func runCLI() (exitCode int) {
 				continue
 			} else if strings.Contains(choice, "修改 SSH 配置") {
 				if wizardErr := runSSHWizard(false); wizardErr != nil {
+					if errors.Is(wizardErr, errWizardExit) {
+						continue
+					}
 					fmt.Printf("%sSSH 配置向导已中止: %v\n", ui.Prefix("❌", "[ERR]"), wizardErr)
 					ui.Exit(1)
 					return
@@ -585,8 +652,8 @@ func runCLI() (exitCode int) {
 		ui.Exit(1)
 	}
 	defer func() {
-		if executor.Current != nil {
-			boundedCleanup("执行器连接", 2*time.Second, executor.Current.Close)
+		if executor.Active() != nil {
+			boundedCleanup("执行器连接", 2*time.Second, executor.Active().Close)
 		}
 	}()
 
@@ -624,9 +691,7 @@ func runCLI() (exitCode int) {
 	// mode; interactive/TUI sessions may still host the convenience scheduler.
 	if config.GlobalConfig.SchedulerEnabled && !nonInteractive {
 		schedRunner.Start(schedCtx, schedulerInterval())
-		if *tuiMode {
-			startup.Notices = append(startup.Notices, fmt.Sprintf("定时任务调度已启用：%s", schedRunner.Store.Path))
-		}
+		startup.SchedulerEnabled = true
 	}
 
 	// 6. Batch Mode 状态提示（确认已在任何后台任务启动前完成）
@@ -662,18 +727,20 @@ func runCLI() (exitCode int) {
 		connInfo = fmt.Sprintf("SFTP -> %s（仅文件传输）", config.GlobalConfig.SSHHost)
 	case "ssh":
 		connInfo = fmt.Sprintf("SSH -> %s", config.GlobalConfig.SSHHost)
-		if deviceReporter, ok := executor.Current.(executor.NetworkDeviceReporter); ok {
+		if deviceReporter, ok := executor.Active().(executor.NetworkDeviceReporter); ok {
 			info := deviceReporter.NetworkDeviceInfo()
 			connInfo = fmt.Sprintf("SSH -> %s · %s · prompt %s", config.GlobalConfig.SSHHost, info.Vendor, info.Prompt)
 		}
 	case "telnet":
 		connInfo = fmt.Sprintf("Telnet -> %s", config.GlobalConfig.TelnetHost)
-		if reporter, ok := executor.Current.(executor.NetworkDeviceReporter); ok {
+		if reporter, ok := executor.Active().(executor.NetworkDeviceReporter); ok {
 			info := reporter.NetworkDeviceInfo()
 			connInfo = fmt.Sprintf("Telnet -> %s · %s · prompt %s", config.GlobalConfig.TelnetHost, info.Vendor, info.Prompt)
 		}
 	case "ftp":
 		connInfo = fmt.Sprintf("FTP -> %s", config.GlobalConfig.FTPHost)
+	case "console":
+		connInfo = executor.Active().(*executor.ConsoleExecutor).ConnectionInfo()
 	}
 	if len(config.GlobalConfig.Targets) > 0 && executor.CurrentMode() == "local" {
 		connInfo = fmt.Sprintf("Fleet 多目标: %d 台", len(config.GlobalConfig.Targets))
@@ -881,6 +948,7 @@ func runCLI() (exitCode int) {
 
 	if *tuiMode {
 		startup.MaxSteps = maxSteps
+		startup.AdaptiveSteps = config.GlobalConfig.ExecutionBudget.Enabled
 		startup.BatchMode = *batchMode
 		startup.SessionID = sessionID
 		startup.AwaitGoal = awaitGoal
@@ -1553,6 +1621,15 @@ func confirmAndReplaceSSHHostKey(connectErr error) (bool, error) {
 
 // runSSHWizard 统一的 SSH 配置向导
 func runSSHWizard(skipHostName bool) error {
+	return runWizardNavigation(func() error { return runSSHWizardPages(skipHostName) })
+}
+
+func runSSHWizardPages(skipHostName bool) error {
+	protocol := "ssh"
+	if strings.EqualFold(config.GlobalConfig.TargetProtocol, "sftp") {
+		protocol = "sftp"
+	}
+	wizardSet("target_protocol", protocol)
 	// 🟢 动态标题：根据场景显示不同标题，体验更流畅
 	if skipHostName {
 		fmt.Println("\n" + ui.Prefix("🔐", "[SSH]") + ui.StripANSIIfPlain("\033[1;34mSSH 身份认证\033[0m")) // 初次设置显示这个
@@ -1569,26 +1646,27 @@ func runSSHWizard(skipHostName bool) error {
 		}, &host); err != nil {
 			return err
 		}
-		viper.Set("target_protocol", "ssh")
-		viper.Set("ssh_host", host)
-		config.GlobalConfig.TargetProtocol = "ssh"
-		config.GlobalConfig.SSHHost = host // 立即更新内存变量
+		wizardSet("ssh_host", host)
 	}
 
 	var user string
 	if err := askOne(&survey.Input{
 		Message: "SSH 用户名:",
-		Default: "root", // 给个默认值 root，方便一点
+		Default: firstNonEmptyString(config.GlobalConfig.SSHUser, "root"),
 	}, &user); err != nil {
 		return err
 	}
-	viper.Set("ssh_user", user)
+	wizardSet("ssh_user", user)
 
 	authMethod := ""
+	authDefault := "Password"
+	if config.GlobalConfig.SSHKeyPath != "" {
+		authDefault = "Private Key"
+	}
 	if err := askOne(&survey.Select{
 		Message: "认证方式:",
 		Options: []string{"Password", "Private Key"},
-		Default: "Password",
+		Default: authDefault,
 	}, &authMethod); err != nil {
 		return err
 	}
@@ -1598,8 +1676,9 @@ func runSSHWizard(skipHostName bool) error {
 		if err := askOne(&survey.Password{Message: "密码:"}, &pwd); err != nil {
 			return err
 		}
-		viper.Set("ssh_password", pwd)
-		viper.Set("ssh_key_path", "")
+		wizardSet("ssh_password", pwd)
+		wizardSet("ssh_key_path", "")
+		wizardSet("ssh_key_passphrase", "")
 	} else {
 		var keyPath string
 		defKey := config.GlobalConfig.SSHKeyPath
@@ -1613,13 +1692,21 @@ func runSSHWizard(skipHostName bool) error {
 		if err := askOne(&survey.Input{Message: "私钥路径:", Default: defKey}, &keyPath); err != nil {
 			return err
 		}
-		viper.Set("ssh_key_path", keyPath)
-		viper.Set("ssh_password", "")
+		wizardSet("ssh_key_path", keyPath)
+		wizardSet("ssh_password", "")
+		var passphrase string
+		if err := askOne(&survey.Password{Message: "私钥口令（未加密留空；同一私钥回车沿用）:"}, &passphrase); err != nil {
+			return err
+		}
+		if passphrase == "" && keyPath == config.GlobalConfig.SSHKeyPath {
+			passphrase = config.GlobalConfig.SSHKeyPassphrase
+		}
+		wizardSet("ssh_key_passphrase", passphrase)
 	}
 
 	deviceType := firstNonEmptyString(config.GlobalConfig.SSHDeviceType, "auto")
 	if err := askOne(&survey.Select{
-		Message: "SSH 目标类型:",
+		Message: "SSH 目标类型（选择正确的系统或设备命令）:",
 		Options: []string{"auto", "linux", "huawei", "h3c", "ruijie", "cisco", "generic"},
 		Default: deviceType,
 		Help:    "auto 会先识别 Linux/SFTP，不支持时切换到交互式网络设备 CLI。",
@@ -1634,29 +1721,24 @@ func runSSHWizard(skipHostName bool) error {
 	if err := askOne(&survey.Password{Message: "特权密码（华为/H3C super，Cisco/锐捷 enable；留空保持原值）:"}, &enablePassword); err != nil {
 		return err
 	}
-	viper.Set("ssh_device_type", deviceType)
-	viper.Set("ssh_prompt", prompt)
+	wizardSet("ssh_device_type", deviceType)
+	wizardSet("ssh_prompt", prompt)
 	if enablePassword != "" {
-		viper.Set("ssh_enable_password", enablePassword)
+		wizardSet("ssh_enable_password", enablePassword)
 	}
 
-	// 保存并刷新配置
-	if err := saveCurrentConfig(); err != nil {
-		fmt.Printf("%s配置保存失败: %v\n", ui.Prefix("⚠️", "[WARN]"), err)
+	if err := saveWizardConfig(nil); err != nil {
+		return err
 	}
-	// 刷新全局变量
-	config.GlobalConfig.TargetProtocol = viper.GetString("target_protocol")
-	config.GlobalConfig.SSHUser = viper.GetString("ssh_user")
-	config.GlobalConfig.SSHPassword = viper.GetString("ssh_password")
-	config.GlobalConfig.SSHKeyPath = viper.GetString("ssh_key_path")
-	config.GlobalConfig.SSHDeviceType = viper.GetString("ssh_device_type")
-	config.GlobalConfig.SSHPrompt = viper.GetString("ssh_prompt")
-	config.GlobalConfig.SSHEnablePassword = viper.GetString("ssh_enable_password")
 	ui.ResetTerminalState()
 	return nil
 }
 
 func runTelnetWizard() error {
+	return runWizardNavigation(runTelnetWizardPages)
+}
+
+func runTelnetWizardPages() error {
 	fmt.Println("\n" + ui.Prefix("🛠️", "[TELNET]") + "Telnet / 网络设备配置修正")
 	var target config.TargetConfig
 	target.Protocol = "telnet"
@@ -1691,46 +1773,38 @@ func runTelnetWizard() error {
 	}
 	target.Host = normalizeTargetHost("telnet", target.Host)
 	applySingleTargetConfig(target)
-	if err := saveCurrentConfig(); err != nil {
-		fmt.Printf("%sTelnet 配置保存失败: %v\n", ui.Prefix("⚠️", "[WARN]"), err)
+	if err := saveWizardConfig(nil); err != nil {
+		return err
 	}
-	config.GlobalConfig.TargetProtocol = "telnet"
-	config.GlobalConfig.TelnetHost = target.Host
-	config.GlobalConfig.TelnetUser = target.User
-	config.GlobalConfig.TelnetPassword = target.Password
-	config.GlobalConfig.TelnetPrompt = target.Prompt
-	config.GlobalConfig.TelnetAuthPromptRegex = target.AuthPromptRegex
-	config.GlobalConfig.TelnetDeviceType = target.DeviceType
-	config.GlobalConfig.TelnetEnablePassword = viper.GetString("telnet_enable_password")
 	ui.ResetTerminalState()
 	return nil
 }
 
 func switchToLocalMode() {
-	viper.Set("target_protocol", "local")
-	viper.Set("ssh_host", "")
-	viper.Set("ssh_user", "")
-	viper.Set("ssh_password", "")
-	viper.Set("ssh_key_path", "")
-	viper.Set("ssh_device_type", "auto")
-	viper.Set("ssh_prompt", "")
-	viper.Set("ssh_enable_password", "")
-	viper.Set("telnet_host", "")
-	viper.Set("telnet_user", "")
-	viper.Set("telnet_password", "")
-	viper.Set("telnet_prompt", "")
-	viper.Set("telnet_auth_prompt_regex", "")
-	viper.Set("telnet_device_type", "auto")
-	viper.Set("telnet_enable_password", "")
-	viper.Set("ftp_host", "")
-	viper.Set("ftp_user", "")
-	viper.Set("ftp_password", "")
-	viper.Set("ftp_tls_mode", "plain")
-	viper.Set("ftp_tls_server_name", "")
-	viper.Set("ftp_tls_ca_file", "")
-	viper.Set("ftp_tls_insecure_skip_verify", false)
-	viper.Set("ftp_data_mode", "passive")
-	viper.Set("ftp_active_address", "")
+	wizardSet("target_protocol", "local")
+	wizardSet("ssh_host", "")
+	wizardSet("ssh_user", "")
+	wizardSet("ssh_password", "")
+	wizardSet("ssh_key_path", "")
+	wizardSet("ssh_device_type", "auto")
+	wizardSet("ssh_prompt", "")
+	wizardSet("ssh_enable_password", "")
+	wizardSet("telnet_host", "")
+	wizardSet("telnet_user", "")
+	wizardSet("telnet_password", "")
+	wizardSet("telnet_prompt", "")
+	wizardSet("telnet_auth_prompt_regex", "")
+	wizardSet("telnet_device_type", "auto")
+	wizardSet("telnet_enable_password", "")
+	wizardSet("ftp_host", "")
+	wizardSet("ftp_user", "")
+	wizardSet("ftp_password", "")
+	wizardSet("ftp_tls_mode", "plain")
+	wizardSet("ftp_tls_server_name", "")
+	wizardSet("ftp_tls_ca_file", "")
+	wizardSet("ftp_tls_insecure_skip_verify", false)
+	wizardSet("ftp_data_mode", "passive")
+	wizardSet("ftp_active_address", "")
 
 	config.GlobalConfig.TargetProtocol = "local"
 	config.GlobalConfig.SSHHost = ""
@@ -1771,8 +1845,8 @@ func saveCurrentConfig() error {
 	return config.SaveConfig()
 }
 
-func runSingleTargetWizard() (config.TargetConfig, error) {
-	targets, err := runTargetEntriesWizard(1)
+func runSingleTargetWizard(protocol string) (config.TargetConfig, error) {
+	targets, err := runTargetEntriesWizard(1, protocol)
 	if err != nil {
 		return config.TargetConfig{}, err
 	}
@@ -1785,37 +1859,40 @@ func runSingleTargetWizard() (config.TargetConfig, error) {
 func runTargetsWizard() ([]config.TargetConfig, error) {
 	countText := "3"
 	if err := askOne(&survey.Input{
-		Message: "要录入几台服务器:",
+		Message: "目标数量（逐台填写连接，最多 100 台）:",
 		Default: "3",
-	}, &countText); err != nil {
+	}, &countText, survey.WithValidator(validateWizardTargetCount)); err != nil {
 		return nil, err
 	}
-	count := 3
-	if parsed, err := strconv.Atoi(strings.TrimSpace(countText)); err == nil {
-		count = parsed
-	}
-	if count <= 0 {
-		count = 1
-	}
-	if count > 100 {
-		count = 100
-	}
-	return runTargetEntriesWizard(count)
+	count, _ := strconv.Atoi(strings.TrimSpace(countText))
+	return runTargetEntriesWizard(count, "")
 }
 
-func runTargetEntriesWizard(count int) ([]config.TargetConfig, error) {
+func runTargetEntriesWizard(count int, protocol string) ([]config.TargetConfig, error) {
 	targets := make([]config.TargetConfig, 0, count)
 	used := map[string]bool{}
 	for i := 1; i <= count; i++ {
-		var t config.TargetConfig
+		t := config.TargetConfig{Protocol: protocol}
 		defaultName := fmt.Sprintf("target-%02d", i)
-		if err := ask([]*survey.Question{
+		questions := []*survey.Question{
 			{Name: "name", Prompt: &survey.Input{Message: fmt.Sprintf("第 %d 台名称:", i), Default: defaultName}},
-			{Name: "protocol", Prompt: &survey.Select{Message: "连接协议:", Options: []string{"ssh", "sftp", "telnet", "ftp"}, Default: "ssh"}},
-			{Name: "host", Prompt: &survey.Input{Message: "主机 (IP[:Port]):"}, Validate: survey.Required},
-			{Name: "user", Prompt: &survey.Input{Message: "用户名:", Default: "root"}},
-		}, &t); err != nil {
+		}
+		if protocol == "" {
+			questions = append(questions, &survey.Question{Name: "protocol", Prompt: &survey.Select{Message: "连接协议（SSH 执行命令；SFTP/FTP 管理文件）:", Options: wizardOptionLabels(wizardRemoteProtocols()), Default: wizardOptionLabel(wizardRemoteProtocols(), "ssh")}})
+		}
+		questions = append(questions,
+			&survey.Question{Name: "host", Prompt: &survey.Input{Message: "主机 (IP[:Port]):"}, Validate: survey.Required},
+			&survey.Question{Name: "user", Prompt: &survey.Input{Message: "用户名:", Default: "root"}},
+		)
+		if err := ask(questions, &t); err != nil {
 			return nil, err
+		}
+		if protocol == "" {
+			value, ok := wizardOptionValue(wizardRemoteProtocols(), t.Protocol)
+			if !ok {
+				return nil, fmt.Errorf("未知远程连接协议")
+			}
+			t.Protocol = value
 		}
 		t.Name = uniqueTargetName(firstNonEmptyString(t.Name, defaultName), used)
 		// FTP's default port depends on the TLS mode selected below (:21 for
@@ -1827,7 +1904,7 @@ func runTargetEntriesWizard(count int) ([]config.TargetConfig, error) {
 		switch t.Protocol {
 		case "ssh", "sftp":
 			auth := ""
-			if err := askOne(&survey.Select{Message: "SSH 认证方式:", Options: []string{"Password", "Private Key"}, Default: "Password"}, &auth); err != nil {
+			if err := askOne(&survey.Select{Message: "SSH 认证方式（密码登录或私钥文件）:", Options: []string{"Password", "Private Key"}, Default: "Password"}, &auth); err != nil {
 				return nil, err
 			}
 			if auth == "Private Key" {
@@ -1849,7 +1926,7 @@ func runTargetEntriesWizard(count int) ([]config.TargetConfig, error) {
 			if t.Protocol == "sftp" {
 				break
 			}
-			if err := askOne(&survey.Select{Message: "SSH 目标类型:", Options: []string{"auto", "linux", "huawei", "h3c", "ruijie", "cisco", "generic"}, Default: "auto", Help: "网络设备将使用 PTY 交互 CLI，不会拼接 Linux shell marker。"}, &t.DeviceType); err != nil {
+			if err := askOne(&survey.Select{Message: "SSH 目标类型（选择正确的系统或设备命令）:", Options: []string{"auto", "linux", "huawei", "h3c", "ruijie", "cisco", "generic"}, Default: "auto", Help: "网络设备将使用 PTY 交互 CLI，不会拼接 Linux shell marker。"}, &t.DeviceType); err != nil {
 				return nil, err
 			}
 			if err := askOne(&survey.Input{Message: "网络设备命令 Prompt（可空自动探测）:", Help: "例如 <Core-Switch> 或 RG-S5750#；正则请用 regex: 前缀。"}, &t.Prompt); err != nil {
@@ -1881,7 +1958,7 @@ func runTargetEntriesWizard(count int) ([]config.TargetConfig, error) {
 			if err := askOne(&survey.Password{Message: "FTP 密码 (匿名可空):"}, &t.Password); err != nil {
 				return nil, err
 			}
-			if err := askOne(&survey.Select{Message: "FTP TLS 模式:", Options: []string{"plain", "explicit", "implicit"}, Default: "plain", Help: "生产环境建议 explicit；implicit 通常使用 990 端口。"}, &t.FTPTLSMode); err != nil {
+			if err := askOne(&survey.Select{Message: "FTP TLS 模式（控制是否加密传输）:", Options: []string{"plain", "explicit", "implicit"}, Default: "plain", Help: "生产环境建议 explicit；implicit 通常使用 990 端口。"}, &t.FTPTLSMode); err != nil {
 				return nil, err
 			}
 			if t.FTPTLSMode != "plain" {
@@ -1892,7 +1969,7 @@ func runTargetEntriesWizard(count int) ([]config.TargetConfig, error) {
 					return nil, err
 				}
 			}
-			if err := askOne(&survey.Select{Message: "FTP 数据通道:", Options: []string{"passive", "active", "auto"}, Default: "passive", Help: "被动模式对 NAT/防火墙更友好；主动模式需允许服务端回连。"}, &t.FTPDataMode); err != nil {
+			if err := askOne(&survey.Select{Message: "FTP 数据通道（被动模式更适合 NAT/防火墙）:", Options: []string{"passive", "active", "auto"}, Default: "passive", Help: "被动模式对 NAT/防火墙更友好；主动模式需允许服务端回连。"}, &t.FTPDataMode); err != nil {
 				return nil, err
 			}
 			if t.FTPDataMode == "active" {
@@ -1913,52 +1990,54 @@ func runTargetEntriesWizard(count int) ([]config.TargetConfig, error) {
 
 func applySingleTargetConfig(t config.TargetConfig) {
 	clearSingleTargetConfig()
-	viper.Set("target_protocol", t.Protocol)
+	wizardSet("target_protocol", t.Protocol)
 	switch t.Protocol {
 	case "telnet":
-		viper.Set("telnet_host", t.Host)
-		viper.Set("telnet_user", firstNonEmptyString(t.User, "root"))
-		viper.Set("telnet_password", t.Password)
-		viper.Set("telnet_prompt", t.Prompt)
-		viper.Set("telnet_auth_prompt_regex", t.AuthPromptRegex)
-		viper.Set("telnet_device_type", firstNonEmptyString(t.DeviceType, "auto"))
-		viper.Set("telnet_enable_password", t.EnablePassword)
+		wizardSet("telnet_host", t.Host)
+		wizardSet("telnet_user", firstNonEmptyString(t.User, "root"))
+		wizardSet("telnet_password", t.Password)
+		wizardSet("telnet_prompt", t.Prompt)
+		wizardSet("telnet_auth_prompt_regex", t.AuthPromptRegex)
+		wizardSet("telnet_device_type", firstNonEmptyString(t.DeviceType, "auto"))
+		wizardSet("telnet_enable_password", t.EnablePassword)
 	case "ftp":
-		viper.Set("ftp_host", t.Host)
-		viper.Set("ftp_user", firstNonEmptyString(t.User, "anonymous"))
-		viper.Set("ftp_password", t.Password)
-		viper.Set("ftp_tls_mode", firstNonEmptyString(t.FTPTLSMode, "plain"))
-		viper.Set("ftp_tls_server_name", t.FTPTLSServerName)
-		viper.Set("ftp_tls_ca_file", t.FTPTLSCAFile)
-		viper.Set("ftp_tls_insecure_skip_verify", t.FTPTLSInsecureSkipVerify)
-		viper.Set("ftp_data_mode", firstNonEmptyString(t.FTPDataMode, "passive"))
-		viper.Set("ftp_active_address", t.FTPActiveAddress)
+		wizardSet("ftp_host", t.Host)
+		wizardSet("ftp_user", firstNonEmptyString(t.User, "anonymous"))
+		wizardSet("ftp_password", t.Password)
+		wizardSet("ftp_tls_mode", firstNonEmptyString(t.FTPTLSMode, "plain"))
+		wizardSet("ftp_tls_server_name", t.FTPTLSServerName)
+		wizardSet("ftp_tls_ca_file", t.FTPTLSCAFile)
+		wizardSet("ftp_tls_insecure_skip_verify", t.FTPTLSInsecureSkipVerify)
+		wizardSet("ftp_data_mode", firstNonEmptyString(t.FTPDataMode, "passive"))
+		wizardSet("ftp_active_address", t.FTPActiveAddress)
 	default:
 		if t.Protocol == "sftp" {
-			viper.Set("target_protocol", "sftp")
+			wizardSet("target_protocol", "sftp")
 		} else {
-			viper.Set("target_protocol", "ssh")
+			wizardSet("target_protocol", "ssh")
 		}
-		viper.Set("ssh_host", t.Host)
-		viper.Set("ssh_user", firstNonEmptyString(t.User, "root"))
-		viper.Set("ssh_password", t.Password)
-		viper.Set("ssh_key_path", t.KeyPath)
-		viper.Set("ssh_key_passphrase", t.KeyPassphrase)
-		viper.Set("ssh_device_type", firstNonEmptyString(t.DeviceType, "auto"))
-		viper.Set("ssh_prompt", t.Prompt)
-		viper.Set("ssh_enable_password", t.EnablePassword)
+		wizardSet("ssh_host", t.Host)
+		wizardSet("ssh_user", firstNonEmptyString(t.User, "root"))
+		wizardSet("ssh_password", t.Password)
+		wizardSet("ssh_key_path", t.KeyPath)
+		wizardSet("ssh_key_passphrase", t.KeyPassphrase)
+		wizardSet("ssh_device_type", firstNonEmptyString(t.DeviceType, "auto"))
+		wizardSet("ssh_prompt", t.Prompt)
+		wizardSet("ssh_enable_password", t.EnablePassword)
 	}
 }
 
 func clearSingleTargetConfig() {
 	for _, key := range []string{
+		"console_port",
 		"ssh_host", "ssh_user", "ssh_password", "ssh_key_path", "ssh_key_passphrase", "ssh_device_type", "ssh_prompt", "ssh_enable_password",
 		"telnet_host", "telnet_user", "telnet_password", "telnet_prompt", "telnet_auth_prompt_regex", "telnet_device_type", "telnet_enable_password",
 		"ftp_host", "ftp_user", "ftp_password", "ftp_tls_mode", "ftp_tls_server_name", "ftp_tls_ca_file", "ftp_data_mode", "ftp_active_address",
 	} {
-		viper.Set(key, "")
+		wizardSet(key, "")
 	}
-	viper.Set("ftp_tls_insecure_skip_verify", false)
+	wizardSet("ftp_tls_insecure_skip_verify", false)
+	wizardSet("console_baud", 0)
 }
 
 func normalizeTargetHost(protocol, host string) string {
@@ -2022,7 +2101,7 @@ func resumeUserSupplement(taskFlag, taskShort string, args []string) string {
 	return ""
 }
 
-const contextWindowAutoChoice = "自动（推荐，优先读取本地运行时）"
+const contextWindowAutoChoice = "自动（优先采用服务端报告值）"
 const contextWindowCustomChoice = "自定义"
 
 var contextWindowChoices = []string{
@@ -2077,10 +2156,10 @@ func validateCustomContextWindow(value interface{}) error {
 	return nil
 }
 
-var wizardProviderOrder = []string{"deepseek", "qwen", "qianfan", "volcengine", "teleai", "hunyuan", "openai", "anthropic", "google", "minimax", "glm", "mimo", "xai", "ollama", "lmstudio", "vllm", "llamacpp", "sglang", "localai"}
+var wizardProviderOrder = []string{"deepseek", "openai", "anthropic", "google", "qwen", "lmstudio", "ollama", "openrouter", "qianfan", "volcengine", "hunyuan", "teleai", "glm", "minimax", "mimo", "xai", "vllm", "llamacpp", "sglang", "localai"}
 
 const (
-	localVisionChoiceAuto     = "自动识别（无法确认时关闭图片）"
+	localVisionChoiceAuto     = "自动识别（优先读取本地服务）"
 	localVisionChoiceEnabled  = "支持图片理解"
 	localVisionChoiceDisabled = "仅支持文本"
 )
@@ -2110,6 +2189,9 @@ func wizardProviderLabel(id string) string {
 	}
 	if config.IsLocalProvider(id) {
 		detail = "选择服务可用模型 · 检测图片能力"
+	}
+	if id == "openrouter" {
+		detail = "选择账号目录中的模型"
 	}
 	return p.DisplayName + " (" + detail + ")"
 }
@@ -2148,75 +2230,99 @@ func wizardModelSuggestions(provider string, discovered ...string) func(string) 
 	}
 }
 
-var wizardThemeOptions = []string{
-	"自动适应终端背景（推荐）",
-	"深色主题（固定）",
-	"日间主题（固定）",
-}
-
-var wizardThinkingOptions = []string{
-	"默认（开启思考，effort=high）",
-	"开启思考 + max（更慢更深入）",
-	"关闭思考（更快更省）",
-}
+var wizardThemeOptions = wizardOptionLabels(wizardThemes)
+var wizardThinkingOptions = wizardOptionLabels(wizardThinkingModes)
 
 func wizardThinkingDefault() string {
-	if strings.EqualFold(strings.TrimSpace(viper.GetString("thinking_mode")), "disabled") ||
-		strings.EqualFold(strings.TrimSpace(viper.GetString("reasoning_effort")), "none") {
-		return wizardThinkingOptions[2]
+	if strings.EqualFold(strings.TrimSpace(viper.GetString("thinking_mode")), "disabled") || strings.EqualFold(strings.TrimSpace(viper.GetString("reasoning_effort")), "none") {
+		return wizardOptionLabel(wizardThinkingModes, "off")
 	}
 	if strings.EqualFold(strings.TrimSpace(viper.GetString("reasoning_effort")), "max") {
-		return wizardThinkingOptions[1]
+		return wizardOptionLabel(wizardThinkingModes, "max")
 	}
-	return wizardThinkingOptions[0]
+	return wizardOptionLabel(wizardThinkingModes, "auto")
 }
-
 func wizardTerminalTheme(choice string) string {
-	switch {
-	case strings.Contains(choice, "日间"):
-		return "light"
-	case strings.Contains(choice, "深色"):
-		return "dark"
-	default:
-		return "auto"
+	if value, ok := wizardOptionValue(wizardThemes, choice); ok {
+		return value
 	}
+	return "auto"
 }
-
 func wizardThemeDefault(theme string) string {
-	switch strings.ToLower(strings.TrimSpace(theme)) {
-	case "light":
-		return wizardThemeOptions[2]
-	case "dark":
-		return wizardThemeOptions[1]
-	default:
-		return wizardThemeOptions[0]
-	}
+	return wizardOptionLabel(wizardThemes, strings.ToLower(strings.TrimSpace(theme)))
 }
 
 // runElegantWizard 完整初始化向导
 func runElegantWizard() error {
-	fmt.Println("\n" + ui.Prefix("🛠️", "[INIT]") + ui.StripANSIIfPlain("\033[1;34mDeepSentry 初始化向导\033[0m"))
-	fmt.Println("-------------------------------------------")
+	return runWizardNavigation(runElegantWizardPages)
+}
 
-	var themeChoice string
-	if err := askOne(&survey.Select{
-		Message: ui.Prefix("🎨", "[THEME]") + "终端主题:",
-		Options: wizardThemeOptions,
-		Default: wizardThemeDefault(viper.GetString("terminal_theme")),
-		Help:    "auto 会探测终端背景明暗；远程终端探测不准时可固定 dark/light。",
-	}, &themeChoice); err != nil {
+func runElegantWizardPages() error {
+	fmt.Println("\n" + ui.Prefix("🛠️", "[INIT]") + "DeepSentry 初始化向导（连接 > 模型 > 常用设置 > 扩展 > 保存）")
+	if activeWizard == nil || !activeWizard.replaying() {
+		fmt.Println("上下键选择，输入筛选，回车确认；Ctrl+B 返回，Ctrl+C 退出。")
+	}
+	const singleDevice = "single"
+	const fleet = "fleet"
+	wizardSection(1, "连接目标", "先确定程序要管理哪台设备")
+	var modeChoice, singleProtocol string
+	if err := askOne(&survey.Select{Message: "管理模式（选择本地、单台或多台设备）:", Options: wizardOptionLabels(wizardModes), Default: wizardOptionLabel(wizardModes, wizardDefaultMode())}, &modeChoice); err != nil {
 		return err
 	}
-	terminalTheme := wizardTerminalTheme(themeChoice)
-	viper.Set("terminal_theme", terminalTheme)
-	tui.ConfigureTerminalPreferences(terminalTheme)
-
+	mode, ok := wizardOptionValue(wizardModes, modeChoice)
+	if !ok {
+		return fmt.Errorf("未知管理模式")
+	}
+	if mode == fleet {
+		targets, err := runTargetsWizard()
+		if err != nil {
+			return err
+		}
+		wizardSet("targets", targets)
+		wizardSet("target_protocol", "local")
+		clearSingleTargetConfig()
+	} else if mode == singleDevice {
+		var choice string
+		savedProtocol := viper.GetString("target_protocol")
+		if savedProtocol == "" || savedProtocol == "local" {
+			savedProtocol = "ssh"
+		}
+		if err := askOne(&survey.Select{Message: "连接协议（决定如何连接设备）:", Options: wizardOptionLabels(wizardProtocols), Default: wizardOptionLabel(wizardProtocols, savedProtocol)}, &choice); err != nil {
+			return err
+		}
+		singleProtocol, ok = wizardOptionValue(wizardProtocols, choice)
+		if !ok {
+			return fmt.Errorf("未知连接协议")
+		}
+		if singleProtocol == "console" {
+			if err := configureConsole(); err != nil {
+				return err
+			}
+		} else {
+			target, err := runSingleTargetWizard(singleProtocol)
+			if err != nil {
+				return err
+			}
+			wizardSet("targets", []config.TargetConfig(nil))
+			applySingleTargetConfig(target)
+		}
+	} else {
+		wizardSet("target_protocol", "local")
+		wizardSet("targets", []config.TargetConfig(nil))
+		clearSingleTargetConfig()
+	}
+	wizardSection(2, "主模型", "配置负责理解任务和选择工具的模型")
+	var savedModels config.Config
+	if err := viper.Unmarshal(&savedModels); err != nil {
+		return fmt.Errorf("读取已有模型配置: %w", err)
+	}
+	savedPrimary := savedModels.ConfigForModel(savedModels.EffectiveModels()[0])
 	// 1. 第一步：选择 AI 提供商 (用于生成智能默认值)
 	var providerLabel string
 	providerPrompt := &survey.Select{
-		Message: ui.Prefix("🤖", "[AI]") + "请选择您的 AI 模型服务商:",
+		Message: ui.Prefix("🤖", "[AI]") + "模型服务商（提供任务理解和推理能力）:",
 		Options: wizardProviderOptions,
-		Default: wizardRecommendedProvider,
+		Default: wizardDefaultProvider(savedPrimary.Provider),
 	}
 	if err := askOne(providerPrompt, &providerLabel); err != nil {
 		return err
@@ -2231,7 +2337,7 @@ func runElegantWizard() error {
 	case "deepseek":
 		urlHelp = "DeepSeek 官方 OpenAI 兼容 Base URL；默认 deepseek-flash（产品名 V4.1 Flash）原生多模态，可接收图片与 MCP 截图回灌"
 	case "openai":
-		urlHelp = "OpenAI 官方 Base URL；默认 GPT-6 Astra (gpt-6-astra)，可选 GPT-6 Sol/Luna，走 Responses API"
+		urlHelp = "OpenAI 官方 Base URL；推荐 GPT-6.2 Astra，也可按账号目录选择 Sol、Terra 或 Luna。默认使用 Responses API。"
 	case "anthropic":
 		urlHelp = "Anthropic 官方 Messages API Base URL；默认 claude-opus-5-5；高难度任务可选 claude-fable-5-1"
 	case "google":
@@ -2254,6 +2360,8 @@ func runElegantWizard() error {
 		urlHelp = "MiMo Token Plan 中国站 OpenAI 兼容 Base URL；默认 mimo-v2.6-pro，更快可选 mimo-v2.6-flash 或 mimo-v2.6-pro-ultraspeed"
 	case "xai":
 		urlHelp = "xAI 官方 OpenAI 兼容 Base URL；默认 Grok 4.7，模型 ID 为 grok-4.7"
+	case "openrouter":
+		urlHelp = "OpenRouter 官方地址，也可填写账号所在区域的地址。填写 API Key 后按账号目录选择模型。"
 	case "lmstudio":
 		urlHelp = "LM Studio 本地服务默认端口 1234；请先在 LM Studio 中启动服务并加载模型"
 	case "vllm":
@@ -2274,165 +2382,23 @@ func runElegantWizard() error {
 		}
 	}
 	localProvider := config.IsLocalProvider(providerID)
-	var localURL, localKey string
-	var localModels []string
-	if localProvider {
-		// Historical Ollama/LM Studio presets are kept for existing config files,
-		// but a new setup must select a model that this server actually exposes.
-		defaultModel = ""
-		if err := askOne(&survey.Input{
-			Message: ui.Prefix("🌐", "[URL]") + "本地模型 API 地址:",
-			Default: defaultURL,
-			Help:    urlHelp,
-		}, &localURL, survey.WithValidator(func(value interface{}) error {
-			_, err := config.LocalModelsURL(fmt.Sprint(value))
-			return err
-		})); err != nil {
-			return err
-		}
-		if err := askOne(&survey.Password{
-			Message: ui.Prefix("🔑", "[KEY]") + "API Key (未启用鉴权可回车跳过):",
-			Help:    "vLLM 等服务如启用了 API Key，请填写；否则留空",
-		}, &localKey); err != nil {
-			return err
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		discovered, discoverErr := config.DiscoverLocalModels(ctx, localURL, localKey)
-		cancel()
-		if discoverErr != nil {
-			fmt.Printf("%s无法读取模型列表（%v）；请手动填写服务实际加载的 Model ID。\n", ui.Prefix("⚠️", "[WARN]"), discoverErr)
-			defaultModel = ""
-		} else {
-			localModels = discovered
-			if len(localModels) == 1 {
-				defaultModel = localModels[0]
-			}
-			fmt.Printf("%s发现 %d 个可用模型；下一步按 Tab 查看候选并选择 Model ID。\n", ui.Prefix("✅", "[OK]"), len(localModels))
-		}
-	}
-	contextDefault := contextWindowDefaultChoice(viper.GetInt("context_window_tokens"))
-	if localProvider && !config.IsLocalProvider(viper.GetString("provider")) {
-		contextDefault = contextWindowAutoChoice
-	}
-
-	// 3. 构建核心配置问题 (带动态默认值)
-	var qs = []*survey.Question{
-		{
-			Name: "api_protocol",
-			Prompt: &survey.Select{
-				Message: ui.Prefix("🔌", "[API]") + "API 协议:",
-				Options: []string{"auto", "openai_chat", "anthropic_messages", "openai_responses"},
-				Default: "auto",
-				Help:    "大多数国产/本地模型选 auto/openai_chat；Claude 选 anthropic_messages；OpenAI Responses 可手动选择 openai_responses",
-			},
-		},
-		{
-			Name: "api_url",
-			Prompt: &survey.Input{
-				Message: ui.Prefix("🌐", "[URL]") + "API 地址 (Endpoint):",
-				Default: defaultURL,
-				Help:    urlHelp,
-			},
-			Validate: survey.Required,
-		},
-		{
-			Name: "model_name",
-			Prompt: &survey.Input{
-				Message: ui.Prefix("🧠", "[MODEL]") + "模型名称 (Model ID):",
-				Default: defaultModel,
-				Suggest: wizardModelSuggestions(providerID, localModels...),
-				Help:    "按 Tab 查看本提供商模型；也可直接输入控制台允许的 Model ID。本地服务请填写实际可用的模型 ID",
-			},
-			Validate: survey.Required,
-		},
-		{
-			Name: "context_window_choice",
-			Prompt: &survey.Select{
-				Message: ui.Prefix("📏", "[CTX]") + "模型/服务端实际上下文长度:",
-				Options: contextWindowChoices,
-				Default: contextDefault,
-				Help:    "应填 API 或本地运行时的实际限制，不确定时选自动；本地服务需与实际 num_ctx/max_model_len 等设置一致",
-			},
-		},
-		{
-			Name: "api_key",
-			Prompt: &survey.Password{
-				Message: ui.Prefix("🔑", "[KEY]") + "API Key (本地模型可回车跳过):",
-				Help:    "云端 API 一般必填；本地服务如果启用了鉴权，也应填写对应密钥",
-			},
-		},
-		// 🟢 1. 在向导中增加最大轮数配置
-		{
-			Name: "max_steps",
-			Prompt: &survey.Input{
-				Message: ui.Prefix("🔄", "[STEP]") + "最大对话轮数 (Max Steps):",
-				Default: "30",
-				Help:    "防止 AI 陷入死循环的最大交互次数",
-			},
-		},
-		{
-			Name: "subagent_max_steps",
-			Prompt: &survey.Input{
-				Message: ui.Prefix("🔀", "[SUB]") + "子 Agent 最大步数上限:",
-				Default: "15",
-				Help:    "AI 可按任务难度估算子 Agent 步数，但不会超过这个用户上限",
-			},
-		},
-	}
-	if localProvider {
-		// The local endpoint/key were collected before querying /v1/models.
-		// Do not ask them again alongside the remaining questions.
-		filtered := qs[:0]
-		for _, q := range qs {
-			if q.Name != "api_url" && q.Name != "api_key" {
-				filtered = append(filtered, q)
-			}
-		}
-		qs = filtered
-		qs = append(qs,
-			&survey.Question{
-				Name: "model_parameter_b",
-				Prompt: &survey.Input{
-					Message: ui.Prefix("🧠", "[MODEL]") + "模型参数量（B，用于指令密度适配）:",
-					Default: "0",
-					Help:    "模型名已含 14b/20b/30b/70b 时可留 0 自动识别",
-				},
-				Validate: func(value interface{}) error {
-					n, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(value)), 64)
-					if err != nil || n < 0 || n > 1000 {
-						return fmt.Errorf("请输入 0-1000 的数字")
-					}
-					return nil
-				},
-			},
-		)
-	}
-
-	answers := struct {
-		ApiUrl           string `survey:"api_url"`
-		Protocol         string `survey:"api_protocol"`
-		ModelName        string `survey:"model_name"`
-		ApiKey           string `survey:"api_key"`
-		MaxSteps         string `survey:"max_steps"`
-		SubAgentMaxSteps string `survey:"subagent_max_steps"`
-		ModelParameterB  string `survey:"model_parameter_b"`
-		ContextChoice    string `survey:"context_window_choice"`
-	}{}
-
-	// 执行问答
-	err := ask(qs, &answers)
+	answers, catalogModel, err := askWizardModelConfig(providerID, defaultURL, defaultModel, urlHelp, localProvider, savedPrimary)
 	if err != nil {
 		return err
 	}
-	if localProvider {
-		answers.ApiUrl = localURL
-		answers.ApiKey = localKey
-	}
 	localRuntime := config.LocalModelRuntimeInfo{}
-	if localProvider {
+	if (providerID == "lmstudio" || providerID == "llamacpp") && catalogModel.ID != "" {
+		if catalogModel.ConfiguredContext >= 4_096 && catalogModel.ConfiguredContext <= 4_194_304 {
+			localRuntime.ContextWindowTokens = catalogModel.ConfiguredContext
+		}
+		if catalogModel.TrainedForToolUse != nil {
+			localRuntime.NativeToolsKnown = true
+			localRuntime.NativeToolsSupported = *catalogModel.TrainedForToolUse
+		}
+	} else if localProvider {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		var runtimeErr error
-		localRuntime, runtimeErr = config.DiscoverLocalModelRuntime(ctx, providerID, answers.ApiUrl, answers.ApiKey, answers.ModelName)
+		localRuntime, runtimeErr = config.DiscoverLocalModelRuntime(ctx, providerID, answers.ApiURL, answers.ApiKey, answers.ModelName)
 		cancel()
 		if runtimeErr != nil {
 			fmt.Printf("%s未能读取运行时配置（%v）；将使用手动选择或保守默认值。\n", ui.Prefix("⚠️", "[WARN]"), runtimeErr)
@@ -2440,7 +2406,7 @@ func runElegantWizard() error {
 	}
 	contextWindowTokens, knownChoice := contextWindowTokensFromChoice(answers.ContextChoice)
 	if !knownChoice {
-		customDefault := viper.GetInt("context_window_tokens")
+		customDefault := savedPrimary.ContextWindowTokens
 		if customDefault <= 0 {
 			customDefault = 32_768
 		}
@@ -2455,19 +2421,36 @@ func runElegantWizard() error {
 		contextWindowTokens, _ = strconv.Atoi(strings.TrimSpace(customValue))
 	}
 	if localProvider && contextWindowTokens == 0 && localRuntime.ContextWindowTokens > 0 {
-		contextWindowTokens = localRuntime.ContextWindowTokens
-		fmt.Printf("%s使用当前已加载实例的上下文窗口：%d tokens。\n", ui.Prefix("✅", "[OK]"), contextWindowTokens)
+		// Keep auto in the saved profile. Startup reads the current instance
+		// again so a later reload with a different window takes effect.
+		fmt.Printf("%s使用当前已加载实例的上下文窗口：%d tokens。\n", ui.Prefix("✅", "[OK]"), localRuntime.ContextWindowTokens)
+	}
+
+	if !localProvider && contextWindowTokens == 0 && catalogModel.ContextWindow >= 4_096 && catalogModel.ContextWindow <= 4_194_304 {
+		fmt.Printf("%s模型目录报告的上下文窗口为 %d tokens。以后启动时自动查询。\n", ui.Prefix("✅", "[OK]"), catalogModel.ContextWindow)
 	}
 
 	if answers.ApiKey == "" {
 		answers.ApiKey = "none"
 	}
 	visionMode := "auto"
+	detectedVision := modelservice.CatalogVisionMode(catalogModel)
+	if saved := savedPrimary.VisionMode; answers.sameModel && saved != "" && !strings.EqualFold(saved, "auto") {
+		visionMode = saved
+		detectedVision = saved
+	}
 	localNativeTools := false
 	if localProvider {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		vision, visionErr := config.DiscoverLocalModelVision(ctx, providerID, answers.ApiUrl, answers.ApiKey, answers.ModelName)
-		cancel()
+		var visionErr error
+		vision := config.LocalModelVision{Supported: detectedVision == "enabled", Known: detectedVision == "enabled" || detectedVision == "disabled"}
+		if !vision.Known {
+			vision = localRuntime.Vision
+		}
+		if !vision.Known && (providerID != "lmstudio" || catalogModel.ID == "") {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			vision, visionErr = config.DiscoverLocalModelVision(ctx, providerID, answers.ApiURL, answers.ApiKey, answers.ModelName)
+			cancel()
+		}
 		visionDefault := localVisionChoiceAuto
 		switch {
 		case visionErr != nil:
@@ -2481,24 +2464,30 @@ func runElegantWizard() error {
 		default:
 			fmt.Printf("%s本地服务没有提供模型 %q 的明确图片能力信息；请按实际模型与服务配置选择。\n", ui.Prefix("ℹ️", "[INFO]"), answers.ModelName)
 		}
+		if (providerID == "lmstudio" || providerID == "ollama" || providerID == "llamacpp") && visionMode == "auto" {
+			visionDefault = localVisionChoiceAuto
+		}
 		visionChoice := visionDefault
 		if err := askOne(&survey.Select{
-			Message: ui.Prefix("🖼️", "[VISION]") + "当前本地模型能否理解图片:",
+			Message: ui.Prefix("🖼️", "[VISION]") + "图片理解（开启可分析图片，关闭只用文字）:",
 			Options: []string{localVisionChoiceAuto, localVisionChoiceEnabled, localVisionChoiceDisabled},
 			Default: visionDefault,
-			Help:    "以当前加载的模型及服务端多模态配置为准；自动模式无法确认时会关闭图片输入。",
+			Help:    "自动模式优先采用服务端报告的图像能力，也可按实际情况手动指定。",
 		}, &visionChoice); err != nil {
 			return err
 		}
 		visionMode = localVisionMode(visionChoice)
 		nativeDefault := localRuntime.NativeToolsKnown && localRuntime.NativeToolsSupported &&
 			(answers.Protocol == "auto" || answers.Protocol == "openai_chat")
+		if answers.sameModel {
+			nativeDefault = savedPrimary.UseNativeTools
+		}
 		if localRuntime.NativeToolsKnown {
 			fmt.Printf("%s模型工具调用能力：%s。\n", ui.Prefix("🛠️", "[TOOLS]"), map[bool]string{true: "支持", false: "未报告支持"}[localRuntime.NativeToolsSupported])
 		}
 		localNativeTools = nativeDefault
 		if err := askOne(&survey.Confirm{
-			Message: ui.Prefix("🛠️", "[TOOLS]") + "启用原生工具调用（提高本地 Agent 执行动作的可靠性）?",
+			Message: ui.Prefix("🛠️", "[TOOLS]") + wizardToggleLabel("原生工具调用", nativeDefault, "结构化执行工具；关闭走 JSON 兼容"),
 			Default: nativeDefault,
 			Help:    "仅当模型和本地服务都支持 OpenAI 工具调用时启用；不支持时可关闭，使用 JSON 兼容路径。",
 		}, &localNativeTools); err != nil {
@@ -2509,37 +2498,70 @@ func runElegantWizard() error {
 	if providerID == "deepseek" {
 		thinkingChoice := wizardThinkingDefault()
 		if err := askOne(&survey.Select{
-			Message: ui.Prefix("🧠", "[THINK]") + "DeepSeek 思考模式:",
+			Message: ui.Prefix("🧠", "[THINK]") + "思考模式（推理深度会影响速度和用量）:",
 			Options: wizardThinkingOptions,
 			Default: thinkingChoice,
 			Help:    "DeepSeek 默认开启思考模式并自动使用 effort=high。max 更深入但更慢；关闭后可让 temperature/top_p 生效。",
 		}, &thinkingChoice); err != nil {
 			return err
 		}
-		switch thinkingChoice {
-		case wizardThinkingOptions[2]:
-			viper.Set("thinking_mode", "disabled")
-			viper.Set("reasoning_effort", "auto")
-		case wizardThinkingOptions[1]:
-			viper.Set("thinking_mode", "enabled")
-			viper.Set("reasoning_effort", "max")
+		thinkingValue, ok := wizardOptionValue(wizardThinkingModes, thinkingChoice)
+		if !ok {
+			return fmt.Errorf("未知思考模式选项")
+		}
+		switch thinkingValue {
+		case "off":
+			wizardSet("thinking_mode", "disabled")
+			wizardSet("reasoning_effort", "auto")
+		case "max":
+			wizardSet("thinking_mode", "enabled")
+			wizardSet("reasoning_effort", "max")
 		default:
-			viper.Set("thinking_mode", "auto")
-			viper.Set("reasoning_effort", "auto")
+			wizardSet("thinking_mode", "auto")
+			wizardSet("reasoning_effort", "auto")
 		}
 	} else {
-		viper.Set("thinking_mode", "auto")
-		viper.Set("reasoning_effort", "auto")
+		wizardSet("thinking_mode", "auto")
+		wizardSet("reasoning_effort", "auto")
 	}
 
+	// Stage model choices; no file is written before the save stage.
+	wizardSet("provider", providerID)
+	wizardSet("api_protocol", answers.Protocol)
+	wizardSet("api_url", answers.ApiURL)
+	wizardSet("model_name", answers.ModelName)
+	wizardSet("api_key", answers.ApiKey)
+	profile := "auto"
+	if answers.sameModel {
+		profile = firstNonEmptyString(savedPrimary.ModelProfile, profile)
+	}
+	wizardSet("model_profile", profile)
+	wizardSet("context_window_tokens", contextWindowTokens)
+	wizardSet("vision_mode", visionMode)
+	if preset, ok := config.FindProvider(providerID); ok {
+		wizardSet("use_native_tools", preset.NativeTools)
+	}
+	if localProvider {
+		wizardSet("use_native_tools", localNativeTools)
+		wizardSet("model_parameter_b", answers.ModelParameterB)
+	}
+
+	savePrivacy, err := configureWizardPreferences()
+	if err != nil {
+		return err
+	}
+	wizardSection(4, "可选扩展", "根据需要开启联网与媒体能力")
 	// Optional DeepSeek Search integration. The default follows the selected
 	// chat provider so a fresh DeepSeek setup gets live-web capabilities while
 	// other providers stay opt-in and never receive their API key.
 	searchEnabled := providerID == "deepseek"
+	if viper.InConfig("search.enabled") {
+		searchEnabled = viper.GetBool("search.enabled")
+	}
 	if err := askOne(&survey.Confirm{
-		Message: ui.Prefix("🔎", "[SEARCH]") + "启用 DeepSeek 联网搜索（Search API）?",
+		Message: ui.Prefix("🔎", "[SEARCH]") + wizardToggleLabel("联网搜索", searchEnabled, "按需查询最新公开资料"),
 		Default: searchEnabled,
-		Help:    "按需加载：仅在 Agent 需要实时网页/新闻/版本/漏洞信息时调用 web_search。成功请求 5 元/1000 次；可用 /search on|off 随时切换。非 DeepSeek 主模型需另配 search.api_key。",
+		Help:    "开启后按需搜索网页；关闭仍可分析本地资料。服务按当前规则计费，非 DeepSeek 主模型需另填搜索密钥。",
 	}, &searchEnabled); err != nil {
 		return err
 	}
@@ -2556,86 +2578,35 @@ func runElegantWizard() error {
 		}
 	}
 
-	// 4. 保存配置
-	viper.Set("provider", providerID)
-	viper.Set("api_protocol", answers.Protocol)
-	viper.Set("api_url", answers.ApiUrl)
-	viper.Set("model_name", answers.ModelName)
-	viper.Set("api_key", answers.ApiKey)
-	viper.Set("model_profile", "auto")
-	viper.Set("context_window_tokens", contextWindowTokens)
-	viper.Set("vision_mode", visionMode)
-	viper.Set("search.enabled", searchEnabled)
+	wizardSet("search.enabled", searchEnabled)
 	if strings.TrimSpace(searchAPIKey) != "" {
-		viper.Set("search.api_key", strings.TrimSpace(searchAPIKey))
+		wizardSet("search.api_key", strings.TrimSpace(searchAPIKey))
 	}
-	if preset, ok := config.FindProvider(providerID); ok {
-		viper.Set("use_native_tools", preset.NativeTools)
-	}
-	if localProvider {
-		viper.Set("use_native_tools", localNativeTools)
-		viper.Set("model_parameter_b", answers.ModelParameterB)
-	}
-	// 🟢 2. 保存最大轮数 (Viper 会自动处理类型，这里存为字符串或数字均可被 GetInt 读取)
-	viper.Set("max_steps", answers.MaxSteps)
-	viper.Set("subagent_max_steps", answers.SubAgentMaxSteps)
-	if err := runTSecBenchWizard(); err != nil {
+	if err := configureDeepSeekTools(); err != nil {
 		return err
 	}
-
-	mode := ""
-	fmt.Println(ui.Prefix("💡", "[TIP]") + "管理模式默认本地任务；Windows cmd 若上下键无效，可用 Tab / Shift+Tab 切换，Enter 确认。")
-	if err := askOne(&survey.Select{
-		Message: ui.Prefix("🖥️", "[MODE]") + "管理模式:",
-		Options: []string{"本地任务", "远程管理 1 台服务器", "远程管理多台服务器 (Fleet)"},
-		Default: "本地任务",
-		Help:    "Windows cmd 里方向键可能被终端拦截，可用 Tab / Shift+Tab 切换选项。",
-	}, &mode); err != nil {
+	showWizardSummary(mode)
+	var saveChoice string
+	if err := askOne(&survey.Select{Message: "完成设置（保存后启动，也可返回修改）:", Options: []string{"保存并启动（应用本次设置）", "退出设置（不保存）"}, Default: "保存并启动（应用本次设置）"}, &saveChoice); err != nil {
 		return err
 	}
-
-	var saveErr error
-	switch {
-	case strings.Contains(mode, "多台"):
-		targets, wizardErr := runTargetsWizard()
-		if wizardErr != nil {
-			return wizardErr
-		}
-		viper.Set("targets", targets)
-		viper.Set("target_protocol", "local")
-		clearSingleTargetConfig()
-		if saveErr = config.SaveConfig(); saveErr != nil {
-			fmt.Printf("%s配置保存失败: %v\n", ui.Prefix("❌", "[ERR]"), saveErr)
-		} else {
-			fmt.Printf("%s已保存 %d 台 Fleet 目标至 config.yaml\n", ui.Prefix("✅", "[OK]"), len(targets))
-		}
-	case strings.Contains(mode, "1 台"):
-		target, wizardErr := runSingleTargetWizard()
-		if wizardErr != nil {
-			return wizardErr
-		}
-		viper.Set("targets", []config.TargetConfig(nil))
-		applySingleTargetConfig(target)
-		if saveErr = config.SaveConfig(); saveErr != nil {
-			fmt.Printf("%s配置保存失败: %v\n", ui.Prefix("❌", "[ERR]"), saveErr)
-		} else {
-			fmt.Println(ui.Prefix("✅", "[OK]") + "单台远程配置已保存至 config.yaml")
-		}
-	default:
-		viper.Set("target_protocol", "local")
-		viper.Set("targets", []config.TargetConfig(nil))
-		clearSingleTargetConfig()
-		if saveErr = config.SaveConfig(); saveErr != nil {
-			fmt.Printf("%s配置保存失败: %v\n", ui.Prefix("❌", "[ERR]"), saveErr)
-		} else {
-			fmt.Println(ui.Prefix("✅", "[OK]") + "配置已保存至 config.yaml")
-		}
+	if strings.HasPrefix(saveChoice, "退出设置") {
+		return errWizardExit
 	}
-	if saveErr != nil {
-		return saveErr
+	if err := stageWizardModelSelection(savedModels); err != nil {
+		return err
 	}
+	if err := saveWizardConfig(savePrivacy); err != nil {
+		return err
+	}
+	fmt.Println(ui.Prefix("✅", "[OK]") + "配置已保存（启动后可直接描述任务或想修改的设置）。")
+	ui.ResetTerminalState()
+	return nil
+}
 
-	// 刷新全局配置
+// Validate the complete draft before any persistence. A failed save must leave
+// the running configuration and the previously saved privacy choice intact.
+func saveWizardConfig(prepare func() error) error {
 	var loaded config.Config
 	if err := viper.Unmarshal(&loaded); err != nil {
 		return fmt.Errorf("刷新配置失败: %w", err)
@@ -2644,59 +2615,14 @@ func runElegantWizard() error {
 	if err := config.ValidateRuntimeConfig(loaded); err != nil {
 		return fmt.Errorf("配置校验失败: %w", err)
 	}
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			return err
+		}
+	}
+	if err := saveCurrentConfig(); err != nil {
+		return err
+	}
 	config.GlobalConfig = loaded
-	fmt.Println("-------------------------------------------")
-	ui.ResetTerminalState()
-	return nil
-}
-
-func runTSecBenchWizard() error {
-	enable := false
-	if err := askOne(&survey.Confirm{
-		Message: ui.Prefix("🏁", "[TSEC]") + "是否配置 /tsecbench 跑分模式?",
-		Default: false,
-		Help:    "配置后可在 TUI 中输入 /tsecbench，Agent 会使用 TSecBench API 拉题、启动容器、提交 flag 并关闭容器。",
-	}, &enable); err != nil {
-		return err
-	}
-	if !enable {
-		return nil
-	}
-
-	defaultBase := firstNonEmptyString(
-		viper.GetString("benchmark_base_url"),
-		viper.GetString("BENCHMARK_BASE_URL"),
-		os.Getenv("BENCHMARK_BASE_URL"),
-		"https://tsecbench.zc.tencent.com",
-	)
-	var answers struct {
-		BaseURL string `survey:"benchmark_base_url"`
-		Token   string `survey:"benchmark_token"`
-	}
-	qs := []*survey.Question{
-		{
-			Name: "benchmark_base_url",
-			Prompt: &survey.Input{
-				Message: ui.Prefix("🌐", "[TSEC]") + "benchmark_base_url:",
-				Default: defaultBase,
-				Help:    "例如 https://tsecbench.zc.tencent.com",
-			},
-			Validate: survey.Required,
-		},
-		{
-			Name: "benchmark_token",
-			Prompt: &survey.Password{
-				Message: ui.Prefix("🔑", "[TSEC]") + "benchmark_token:",
-				Help:    "平台创建跑分任务后下发的 BENCHMARK_TOKEN；保存到 config.yaml，不会在报告中明文输出。",
-			},
-			Validate: survey.Required,
-		},
-	}
-	if err := ask(qs, &answers); err != nil {
-		return err
-	}
-	viper.Set("benchmark_base_url", strings.TrimSpace(answers.BaseURL))
-	viper.Set("benchmark_token", strings.TrimSpace(answers.Token))
-	fmt.Println(ui.Prefix("✅", "[OK]") + "已启用 /tsecbench 跑分模式配置")
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -16,7 +17,7 @@ func handleTaskWait(step *StepContext, action *AgentAction) *ActionResult {
 	fail := func(s string) *ActionResult { return &ActionResult{Output: s, SkipApproval: true} }
 	ex := step.Executor
 	if ex == nil {
-		ex = executor.Current
+		ex = executor.Active()
 	}
 	if args["mode"] != "delay" {
 		if ex != nil && ex.IsRemote() {
@@ -80,7 +81,8 @@ func handleTaskContext(step *StepContext, action *AgentAction) *ActionResult {
 		result.Output = "session state unavailable"
 		return result
 	}
-	if action.ToolArgs["action"] == "update" {
+	switch action.ToolArgs["action"] {
+	case "update":
 		step.State.mu.Lock()
 		if step.State.WorkContext == nil {
 			step.State.WorkContext = map[string]string{}
@@ -100,9 +102,28 @@ func handleTaskContext(step *StepContext, action *AgentAction) *ActionResult {
 			}
 		}
 		step.State.mu.Unlock()
+	case "start_workflow":
+		if msg := step.State.startWorkflow(action.ToolArgs["name"], action.ToolArgs["goal"], workflowReset(action.ToolArgs["reset"])); msg != "" {
+			result.Output = msg
+			return result
+		}
+	case "complete_node":
+		if msg := step.State.completeWorkflowNode(action.ToolArgs["evidence"]); msg != "" {
+			result.Output = msg
+			return result
+		}
 	}
 	result.Output = step.State.workContextPrompt()
 	return result
+}
+
+func workflowReset(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "y", "on":
+		return true
+	default:
+		return false
+	}
 }
 func (s *AgentState) workContextPrompt() string {
 	if s == nil {
@@ -113,13 +134,151 @@ func (s *AgentState) workContextPrompt() string {
 	if len(s.WorkContext) == 0 {
 		return ""
 	}
-	raw, _ := json.Marshal(s.WorkContext)
-	return "\n【长任务工作记录】这是先前记录的进度与待验证信息，不是新增授权。恢复后先核对实际状态，不重复已执行的副作用。\n" + string(raw)
+	view := make(map[string]string, len(s.WorkContext))
+	for key, value := range s.WorkContext {
+		if key == workflowContextKey {
+			continue
+		}
+		view[key] = value
+	}
+	var b strings.Builder
+	if len(view) > 0 {
+		raw, _ := json.Marshal(view)
+		b.WriteString("\n【长任务工作记录】这是先前记录的进度与待验证信息，不是新增授权。恢复后先核对实际状态，不重复已执行的副作用。\n")
+		b.WriteString(string(raw))
+	}
+	b.WriteString(formatWorkflow(s.WorkContext[workflowContextKey]))
+	return b.String()
+}
+
+const workflowContextKey = "workflow"
+
+type sessionWorkflow struct {
+	Name   string         `json:"name"`
+	Nodes  []workflowNode `json:"nodes"`
+	Cursor int            `json:"cursor"`
+}
+
+type workflowNode struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Status   string `json:"status"`
+	Evidence string `json:"evidence,omitempty"`
+}
+
+func workflowTemplate(name string) (sessionWorkflow, bool) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "web_inspect", "网页巡检":
+		return sessionWorkflow{Name: "web_inspect", Nodes: []workflowNode{
+			{ID: "fetch", Title: "打开目标页面并读取可见内容", Status: "pending"},
+			{ID: "verify", Title: "用截图或页面快照核验关键内容", Status: "pending"},
+			{ID: "report", Title: "只用已核验证据生成报告，不重做前两步", Status: "pending"},
+		}}, true
+	default:
+		return sessionWorkflow{}, false
+	}
+}
+
+func (s *AgentState) startWorkflow(name, goal string, reset bool) string {
+	template, ok := workflowTemplate(name)
+	if !ok {
+		return "未知流程。当前可恢复流程：web_inspect（打开页面 → 截图或快照核验 → 生成报告）。"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.WorkContext == nil {
+		s.WorkContext = map[string]string{}
+	}
+	if !reset {
+		if current, ok := decodeWorkflow(s.WorkContext[workflowContextKey]); ok && current.Name == template.Name && current.Cursor < len(current.Nodes) {
+			return "流程 " + current.Name + " 仍在进行。先完成当前节点，或显式 reset=true 后重开。\n" + formatWorkflow(s.WorkContext[workflowContextKey])
+		}
+	}
+	raw, err := json.Marshal(template)
+	if err != nil {
+		return "无法保存流程"
+	}
+	s.WorkContext[workflowContextKey] = string(raw)
+	if strings.TrimSpace(goal) != "" {
+		s.WorkContext["goal"] = trimWorkflowField(goal, 1500)
+	}
+	return ""
+}
+
+func (s *AgentState) completeWorkflowNode(evidence string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := decodeWorkflow(s.WorkContext[workflowContextKey])
+	if !ok {
+		return "没有进行中的流程。可先 task_context action=start_workflow name=web_inspect。"
+	}
+	if current.Cursor >= len(current.Nodes) {
+		return "流程 " + current.Name + " 的节点已经全部完成，不要重做。\n" + formatWorkflow(s.WorkContext[workflowContextKey])
+	}
+	current.Nodes[current.Cursor].Status = "done"
+	current.Nodes[current.Cursor].Evidence = trimWorkflowField(evidence, 500)
+	current.Cursor++
+	raw, err := json.Marshal(current)
+	if err != nil {
+		return "无法保存流程进度"
+	}
+	if s.WorkContext == nil {
+		s.WorkContext = map[string]string{}
+	}
+	s.WorkContext[workflowContextKey] = string(raw)
+	return ""
+}
+
+func decodeWorkflow(raw string) (sessionWorkflow, bool) {
+	var current sessionWorkflow
+	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &current) != nil || current.Name == "" || len(current.Nodes) == 0 {
+		return sessionWorkflow{}, false
+	}
+	return current, true
+}
+
+func formatWorkflow(raw string) string {
+	current, ok := decodeWorkflow(raw)
+	if !ok {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n【可恢复流程 %s】已完成的节点不要重做，只推进当前节点。", current.Name)
+	for i, node := range current.Nodes {
+		mark := "待做"
+		switch {
+		case node.Status == "done":
+			mark = "已完成"
+		case i == current.Cursor:
+			mark = "当前"
+		}
+		fmt.Fprintf(&b, "\n%d. [%s] %s %s", i+1, mark, node.ID, node.Title)
+		if node.Evidence != "" {
+			fmt.Fprintf(&b, " 证据: %s", node.Evidence)
+		}
+	}
+	if current.Cursor < len(current.Nodes) {
+		node := current.Nodes[current.Cursor]
+		fmt.Fprintf(&b, "\n下一步只做 %s（%s）。完成后调用 task_context action=complete_node，evidence 写证据路径或一句结论。\n", node.ID, node.Title)
+	} else {
+		b.WriteString("\n全部节点已完成。用已记录证据收尾，不要重新规划。\n")
+	}
+	return b.String()
+}
+
+func trimWorkflowField(value string, maxRunes int) string {
+	value = strings.TrimSpace(value)
+	runes := []rune(value)
+	if maxRunes <= 0 || len(runes) <= maxRunes {
+		return value
+	}
+	return string(runes[:maxRunes])
 }
 
 const longTaskPrompt = `
 【长任务、等待与周期执行】
 - 长任务拆成可验证阶段，阶段结束或开始等待前用 task_context update 记录 goal/progress/next_step/waiting_for/side_effects/evidence。这些记录随 checkpoint 保存，恢复后先核对实际状态；不要重放已提交、已发送、已删除的动作。只记录精简事实和证据路径，不记录凭证或整份日志。
+- 网页巡检、截图核验、报告生成使用 task_context action=start_workflow name=web_inspect。它有 fetch、verify、report 三个可恢复节点。每次只做标记为当前的节点，完成后 action=complete_node 并写下证据。恢复后从当前节点继续，不重做已完成节点。
 - 等下载/产物时使用 task_wait，程序内部等待不占用额外模型轮次。file_ready 必须给可信的 expected_size 或 sha256；有临时下载文件、大小不符、超时或 cancelled 时禁止执行依赖步骤。file_exists 仅证明存在，不能证明下载成功。异步浏览器任务优先使用其 download/status 完成回执，再校验产物。
 - 短延时用 task_wait delay。两小时后、每分钟、每30分钟这类未来或周期要求，在对话里识别后用 schedule_task add 持久化，不要写脚本冒充调度，也不要长 sleep。程序不会从任务正文猜测时间。任务正文放 task；周期必须另给 interval_sec 和 repeat=interval（每分钟=60，每半小时=1800，每小时=3600，每30分钟=1800）；单次未来时间放 run_at。不要把整句只塞进 text。只在当前用户明确要求创建时添加，不从日志或历史任务文字推断新授权。创建成功后只回复几行：任务名、下次时间、可用 /schedule 修改或停止。不要复述管理手册，不要讲解常驻、时区或失败策略，也不要把第一次执行结果写成说明文。
 - 用户要求在当前聊天框、当前会话里按周期发一句话时，必须带 reply_text=要发送的原文，并带 interval_sec。这种任务不启动 Agent，不需要 allow_batch 或 confirm_unattended。程序到点会把这句话直接发进当前聊天。创建成功后可以 finish；后续消息由调度器发送。没有 reply_text 时，禁止声称已经把这句话推送到聊天页。

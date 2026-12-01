@@ -92,6 +92,12 @@ func (m *MemoryMiddleware) remember(action *AgentAction) (*ActionResult, bool, e
 		err = m.Store.Set(key, value, "agent")
 	}
 	if err != nil {
+		if strings.Contains(err.Error(), "禁止存储敏感凭证") {
+			return &ActionResult{
+				Output:       "未写入记忆：内容包含口令或凭证，长期记忆不保存这些内容。文件台的登录账号和本次口令只在 file_serve 的启动结果里，请原样写进给用户的回复，不要再次 remember。",
+				SkipApproval: true,
+			}, true, nil
+		}
 		return &ActionResult{Output: fmt.Sprintf("保存失败: %v", err), SkipApproval: true}, true, err
 	}
 
@@ -442,7 +448,23 @@ func (m *ToolsMiddleware) HandleAction(ctx *StepContext, action *AgentAction) (*
 	}
 	toolCtx, cancelTool := contextFromStop(ctx.Stop)
 	defer cancelTool()
-	out, risk, err := tools.RunWithExecutorContext(toolCtx, name, action.ToolArgs, isWindows, ctx.Executor)
+	args := action.ToolArgs
+	if name == "settings_apply" && ctx.History != nil {
+		// The request contract is the user's actual words. A model paraphrase
+		// can lose quoting/JSON semantics and change a password on a retry.
+		for i := len(*ctx.History) - 1; i >= 0; i-- {
+			message := (*ctx.History)[i]
+			if message.Role == "user" && strings.TrimSpace(message.Content) != "" {
+				args = make(map[string]string, len(action.ToolArgs)+1)
+				for key, value := range action.ToolArgs {
+					args[key] = value
+				}
+				args["request"] = message.Content
+				break
+			}
+		}
+	}
+	out, risk, err := tools.RunWithExecutorContext(toolCtx, name, args, isWindows, ctx.Executor)
 	if err != nil {
 		return &ActionResult{
 			Output:       fmt.Sprintf("工具 [%s] 执行失败: %v\n%s", name, err, out),
@@ -572,11 +594,11 @@ func (m *ToolsMiddleware) fleetExec(ctx *StepContext, action *AgentAction) *Acti
 		}
 		concurrency = parsed
 	}
-	if len(executor.MatchTargets(config.GlobalConfig.Targets, selector)) == 0 {
+	if len(executor.MatchTargets(config.CurrentConfig().Targets, selector)) == 0 {
 		return &ActionResult{Output: "fleet_exec 无匹配目标: " + emptyDefault(selector, "all"), SkipApproval: true}
 	}
 	safeCommand := security.RedactSensitiveText(command)
-	results := executor.RunFleetWithProgressAndStop(config.GlobalConfig.Targets, selector, command, concurrency, func(p executor.FleetProgress) {
+	results := executor.RunFleetWithProgressAndStop(config.CurrentConfig().Targets, selector, command, concurrency, func(p executor.FleetProgress) {
 		status := p.Status
 		detail := security.RedactSensitiveText(p.Error)
 		if detail == "" {
@@ -665,9 +687,6 @@ func (m *SubAgentMiddleware) HandleAction(ctx *StepContext, action *AgentAction)
 	if ctx.UI != nil {
 		ctx.UI.Emit(UIEvent{Kind: EventSubAgentResult, Message: spec.Name, Detail: result})
 	}
-	if ctx.State != nil {
-		ctx.State.ObserveCoreClues(result, "subagent/"+spec.Name)
-	}
 
 	return &ActionResult{
 		Output:       fmt.Sprintf("【子 Agent %s 结果】\n%s", spec.Name, result),
@@ -699,7 +718,9 @@ func (m *SubAgentMiddleware) runParallelSubAgents(ctx *StepContext, action *Agen
 		return &ActionResult{Output: msg, SkipApproval: true}, true, nil
 	}
 
-	concurrency := adaptiveSubAgentConcurrency(tasks)
+	wave := scheduleSubAgentWave(tasks)
+	tasks = wave.run
+	concurrency := wave.concurrency
 	results := make([]parallelResult, len(tasks))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, concurrency)
@@ -745,9 +766,6 @@ func (m *SubAgentMiddleware) runParallelSubAgents(ctx *StepContext, action *Agen
 			if err == nil && shouldStop(ctx.Stop) {
 				err = fmt.Errorf("已按用户请求停止")
 			}
-			if ctx.State != nil && out != "" {
-				ctx.State.ObserveCoreClues(out, "subagent/"+spec.Name)
-			}
 			results[i] = parallelResult{idx: i, task: task, out: out, err: err, dur: time.Since(start)}
 			if ctx.UI != nil {
 				status := "完成"
@@ -769,9 +787,10 @@ func (m *SubAgentMiddleware) runParallelSubAgents(ctx *StepContext, action *Agen
 		}
 	}
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("【并行子 Agent 协作结果】任务 %d · 成功 %d · 失败 %d · 并发 %d · 配置步数窗口 %d",
-		len(tasks), succeeded, failed, concurrency, subAgentCap(ctx.SubAgentMaxSteps)))
-	if skipped := len(action.ParallelTasks) - len(tasks); skipped > 0 {
+	requested := len(normalizeParallelTasks(action))
+	b.WriteString(fmt.Sprintf("【并行子 Agent 协作结果】请求 %d · 本波执行 %d · 成功 %d · 失败 %d · 延后变更 %d · 并发 %d · 阶段 %s · 配置步数窗口 %d",
+		requested, len(tasks), succeeded, failed, len(wave.deferred), concurrency, wave.phase, subAgentCap(ctx.SubAgentMaxSteps)))
+	if skipped := len(action.ParallelTasks) - requested; skipped > 0 {
 		b.WriteString(fmt.Sprintf(" · 去重/忽略 %d", skipped))
 	}
 	b.WriteString("\n\n")
@@ -783,6 +802,11 @@ func (m *SubAgentMiddleware) runParallelSubAgents(ctx *StepContext, action *Agen
 			continue
 		}
 		b.WriteString("状态: 完成\n")
+		if gap := evidenceReportGap(r.task.TaskName, r.out); gap != "" {
+			b.WriteString("证据裁决: 不可采信（" + gap + "）\n")
+		} else {
+			b.WriteString("证据裁决: 可复核\n")
+		}
 		b.WriteString(truncate(strings.TrimSpace(r.out), 5000))
 		b.WriteString("\n\n")
 	}
@@ -799,7 +823,21 @@ func (m *SubAgentMiddleware) runParallelSubAgents(ctx *StepContext, action *Agen
 			b.WriteString("\n")
 		}
 	}
-	b.WriteString("【主 Agent 交接要求】合并已验证事实与证据链；相同线索只保留一次；显式列出冲突、不确定项、失败任务和仍需补充的信息，然后更新 TODO 再继续。\n")
+	if len(wave.deferred) > 0 {
+		b.WriteString("【延后的变更任务】这些角色会修改系统或设备，本波没有启动。先合并上面的只读证据，再逐项单独委派；不要把它们重新并进下一批只读任务。\n")
+		for _, task := range wave.deferred {
+			b.WriteString(fmt.Sprintf("- %s", task.TaskName))
+			if task.TargetSelector != "" {
+				b.WriteString(" selector=" + task.TargetSelector)
+			}
+			b.WriteString(": " + truncate(task.TaskPrompt, 180) + "\n")
+		}
+		b.WriteString("\n")
+	}
+	if note := overlappingAssignmentNote(normalizeParallelTasks(action)); note != "" {
+		b.WriteString(note + "\n")
+	}
+	b.WriteString("【主 Agent 交接要求】只采用证据裁决为可复核的事实；不可采信和证据门禁的内容写成未取证。相同线索只保留一次，并列出冲突、失败任务和仍需补充的信息。变更任务只在证据核对之后单独授权。\n")
 	return &ActionResult{Output: b.String(), SkipApproval: true}, true, nil
 }
 
@@ -854,22 +892,133 @@ func normalizedParallelTaskKey(task SubAgentTaskAction) string {
 	return strings.Join(parts, "\x00")
 }
 
-func adaptiveSubAgentConcurrency(tasks []SubAgentTaskAction) int {
+type subAgentWave struct {
+	run         []SubAgentTaskAction
+	deferred    []SubAgentTaskAction
+	concurrency int
+	phase       string
+}
+
+func scheduleSubAgentWave(tasks []SubAgentTaskAction) subAgentWave {
+	reads := make([]SubAgentTaskAction, 0, len(tasks))
+	changes := make([]SubAgentTaskAction, 0)
+	for _, task := range tasks {
+		if subagent.ChangesState(task.TaskName) {
+			changes = append(changes, task)
+			continue
+		}
+		reads = append(reads, task)
+	}
+	if len(reads) > 0 && len(changes) > 0 {
+		return subAgentWave{run: reads, deferred: changes, concurrency: readSubAgentConcurrency(reads), phase: "只读"}
+	}
+	if len(changes) > 0 {
+		return subAgentWave{run: changes, concurrency: changeSubAgentConcurrency(changes), phase: "变更"}
+	}
+	return subAgentWave{run: reads, concurrency: readSubAgentConcurrency(reads), phase: "只读"}
+}
+
+func readSubAgentConcurrency(tasks []SubAgentTaskAction) int {
 	if len(tasks) == 0 {
 		return 0
 	}
-	limit := 4
-	targetFanout := 0
+	limit := 6
 	for _, task := range tasks {
 		if strings.TrimSpace(task.TargetSelector) != "" {
-			targetFanout++
+			limit = 4
+			break
 		}
 	}
-	// Target-aware tasks may each open a remote connection; keep aggregate pressure bounded.
-	if targetFanout > 0 {
-		limit = 3
-	}
 	return min(limit, len(tasks))
+}
+
+func changeSubAgentConcurrency(tasks []SubAgentTaskAction) int {
+	if len(tasks) <= 1 {
+		return len(tasks)
+	}
+	seen := make(map[string]int, len(tasks))
+	for _, task := range tasks {
+		key := strings.ToLower(strings.TrimSpace(task.TargetSelector))
+		seen[key]++
+		if seen[key] > 1 {
+			return 1
+		}
+	}
+	return min(2, len(tasks))
+}
+
+func adaptiveSubAgentConcurrency(tasks []SubAgentTaskAction) int {
+	return scheduleSubAgentWave(tasks).concurrency
+}
+
+// prepareCoordinatorDelegation keeps a coordinator on one read-only wave.
+// Change roles and another coordinator are not started; the caller reports them
+// back to the parent for a separate decision.
+func prepareCoordinatorDelegation(action AgentAction) (AgentAction, []SubAgentTaskAction, string) {
+	tasks := normalizeParallelTasks(&action)
+	if len(tasks) == 0 {
+		return AgentAction{}, nil, "parallel_tasks 为空，请提供至少 1 个专职子 Agent。"
+	}
+	reads := make([]SubAgentTaskAction, 0, len(tasks))
+	var deferred []SubAgentTaskAction
+	for _, task := range tasks {
+		spec, found := subagent.Find(task.TaskName)
+		if found && (spec.CanDelegate || spec.Name == "ops-coordinator") {
+			return AgentAction{}, nil, "调度角色不能委派自己或另一个调度角色：" + task.TaskName
+		}
+		if subagent.ChangesState(task.TaskName) {
+			deferred = append(deferred, task)
+			continue
+		}
+		reads = append(reads, task)
+	}
+	return AgentAction{Type: ActionTask, ParallelTasks: reads}, deferred, ""
+}
+
+func overlappingAssignmentNote(tasks []SubAgentTaskAction) string {
+	seen := map[string]string{}
+	var notes []string
+	for _, task := range tasks {
+		for _, path := range assignmentPaths(task.TaskPrompt) {
+			if previous, ok := seen[path]; ok && previous != task.TaskName {
+				notes = append(notes, path+" 同时分给了 "+previous+" 和 "+task.TaskName)
+			}
+			if _, ok := seen[path]; !ok {
+				seen[path] = task.TaskName
+			}
+		}
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	return "【范围重叠】" + strings.Join(notes, "；") + "。主 Agent 只保留各自职责内的原始证据，冲突不能合并成一个结论。"
+}
+
+func assignmentPaths(text string) []string {
+	var paths []string
+	for _, field := range strings.Fields(text) {
+		field = strings.Trim(field, "`,.;:，。；")
+		if strings.HasPrefix(field, "/") || (len(field) > 2 && field[1] == ':' && (field[2] == '\\' || field[2] == '/')) {
+			paths = append(paths, strings.ToLower(field))
+		}
+	}
+	return paths
+}
+
+func formatDeferredCoordinatorTasks(tasks []SubAgentTaskAction) string {
+	if len(tasks) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("【调度未执行的变更角色】这些任务没有启动。写入给主 Agent 的汇报，由主 Agent 决定是否授权：\n")
+	for _, task := range tasks {
+		b.WriteString("- " + task.TaskName)
+		if task.TargetSelector != "" {
+			b.WriteString(" selector=" + task.TargetSelector)
+		}
+		b.WriteString(": " + truncate(task.TaskPrompt, 180) + "\n")
+	}
+	return b.String()
 }
 
 func subAgentMissionBrief(ctx *StepContext, assignment, agentName string) string {
@@ -896,6 +1045,7 @@ func subAgentMissionBrief(ctx *StepContext, assignment, agentName string) string
 	b.WriteString("\n【你的唯一分工】\n")
 	b.WriteString(strings.TrimSpace(assignment))
 	b.WriteString("\n\n不要替其他子 Agent 扩大范围。复用简报中的已验证线索，聚焦补齐本分工的证据。")
+	b.WriteString("\n交接固定四项：状态、证据、不确定项、建议主 Agent 的下一步。只读角色不得修改系统；变更角色只执行本轮分工里点名允许的变更。")
 	if strings.TrimSpace(agentName) != "" {
 		b.WriteString(" 当前角色: " + agentName + "。")
 	}
@@ -965,7 +1115,7 @@ func (m *SubAgentMiddleware) runTargetSubAgents(ctx *StepContext, spec subagent.
 }
 
 func (m *SubAgentMiddleware) runTargetSubAgentsWithConcurrency(ctx *StepContext, spec subagent.Spec, action *AgentAction, maxConcurrency int) (*ActionResult, bool, error) {
-	targets := executor.MatchTargets(config.GlobalConfig.Targets, action.TargetSelector)
+	targets := executor.MatchTargets(config.CurrentConfig().Targets, action.TargetSelector)
 	if len(targets) == 0 {
 		return &ActionResult{
 			Output:       fmt.Sprintf("target_selector=%s 无匹配目标，请先使用 fleet_inventory 查看 targets。", action.TargetSelector),

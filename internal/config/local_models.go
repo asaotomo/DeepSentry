@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"ai-edr/internal/modelservice"
 )
 
 // LocalModelVision is the capability reported for one loaded model. Known is
@@ -24,6 +26,7 @@ type LocalModelVision struct {
 // the model card's theoretical limits. A zero context means unavailable.
 type LocalModelRuntimeInfo struct {
 	ContextWindowTokens  int
+	Vision               LocalModelVision
 	NativeToolsSupported bool
 	NativeToolsKnown     bool
 }
@@ -114,6 +117,11 @@ func DiscoverLocalModels(ctx context.Context, apiURL, apiKey string) ([]string, 
 // during setup; EffectiveModelCapabilities must remain network-free.
 func DiscoverLocalModelVision(ctx context.Context, provider, apiURL, apiKey, modelID string) (LocalModelVision, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "lmstudio" {
+		model, err := localCatalogModel(ctx, provider, apiURL, apiKey, modelID)
+		mode := modelservice.CatalogVisionMode(model)
+		return LocalModelVision{Supported: mode == "enabled", Known: mode != "auto"}, err
+	}
 	modelsURL, err := LocalModelsURL(apiURL)
 	if err != nil {
 		return LocalModelVision{}, err
@@ -129,8 +137,6 @@ func DiscoverLocalModelVision(ctx context.Context, provider, apiURL, apiKey, mod
 		if err != nil {
 			return LocalModelVision{}, err
 		}
-	case "lmstudio":
-		u.Path = strings.TrimSuffix(u.Path, "/v1/models") + "/api/v1/models"
 	case "localai":
 		u.Path += "/capabilities"
 	}
@@ -173,32 +179,6 @@ func DiscoverLocalModelVision(ctx context.Context, provider, apiURL, apiKey, mod
 		}
 		return LocalModelVision{}, nil
 	}
-	if provider == "lmstudio" {
-		var result struct {
-			Models []struct {
-				Key             string `json:"key"`
-				LoadedInstances []struct {
-					ID string `json:"id"`
-				} `json:"loaded_instances"`
-				Capabilities struct {
-					Vision *bool `json:"vision"`
-				} `json:"capabilities"`
-			} `json:"models"`
-		}
-		if err := json.Unmarshal(body, &result); err != nil {
-			return LocalModelVision{}, err
-		}
-		for _, model := range result.Models {
-			matched := model.Key == modelID
-			for _, instance := range model.LoadedInstances {
-				matched = matched || instance.ID == modelID
-			}
-			if matched && model.Capabilities.Vision != nil {
-				return LocalModelVision{Supported: *model.Capabilities.Vision, Known: true}, nil
-			}
-		}
-		return LocalModelVision{}, nil
-	}
 	var result struct {
 		Data []map[string]json.RawMessage `json:"data"`
 	}
@@ -219,7 +199,20 @@ func DiscoverLocalModelVision(ctx context.Context, provider, apiURL, apiKey, mod
 // affect agent quality. Unsupported provider APIs return unknown fields.
 func DiscoverLocalModelRuntime(ctx context.Context, provider, apiURL, apiKey, modelID string) (LocalModelRuntimeInfo, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
-	if provider != "lmstudio" && provider != "ollama" && provider != "localai" {
+	if provider == "lmstudio" || provider == "llamacpp" {
+		model, err := localCatalogModel(ctx, provider, apiURL, apiKey, modelID)
+		mode := modelservice.CatalogVisionMode(model)
+		info := LocalModelRuntimeInfo{Vision: LocalModelVision{Supported: mode == "enabled", Known: mode != "auto"}}
+		if model.ConfiguredContext >= 4_096 && model.ConfiguredContext <= 4_194_304 {
+			info.ContextWindowTokens = model.ConfiguredContext
+		}
+		if model.TrainedForToolUse != nil {
+			info.NativeToolsKnown = true
+			info.NativeToolsSupported = *model.TrainedForToolUse
+		}
+		return info, err
+	}
+	if provider != "ollama" && provider != "localai" {
 		return LocalModelRuntimeInfo{}, nil
 	}
 	modelsURL, err := LocalModelsURL(apiURL)
@@ -255,57 +248,6 @@ func DiscoverLocalModelRuntime(ctx context.Context, provider, apiURL, apiKey, mo
 		}
 		return LocalModelRuntimeInfo{}, nil
 	}
-	if provider == "lmstudio" {
-		u.Path = basePath + "/api/v1/models"
-		body, err := requestLocalModelMetadata(ctx, http.MethodGet, u.String(), apiKey, nil)
-		if err != nil {
-			return LocalModelRuntimeInfo{}, err
-		}
-		var result struct {
-			Models []struct {
-				Key             string `json:"key"`
-				LoadedInstances []struct {
-					ID     string `json:"id"`
-					Config struct {
-						ContextLength int `json:"context_length"`
-					} `json:"config"`
-				} `json:"loaded_instances"`
-				Capabilities struct {
-					TrainedForToolUse *bool `json:"trained_for_tool_use"`
-				} `json:"capabilities"`
-			} `json:"models"`
-		}
-		if err := json.Unmarshal(body, &result); err != nil {
-			return LocalModelRuntimeInfo{}, err
-		}
-		for _, model := range result.Models {
-			matched := model.Key == modelID
-			for _, instance := range model.LoadedInstances {
-				matched = matched || instance.ID == modelID
-			}
-			if !matched {
-				continue
-			}
-			info := LocalModelRuntimeInfo{}
-			for _, instance := range model.LoadedInstances {
-				if model.Key != modelID && instance.ID != modelID {
-					continue
-				}
-				contextLength := instance.Config.ContextLength
-				if contextLength >= 4_096 && contextLength <= 4_194_304 &&
-					(info.ContextWindowTokens == 0 || contextLength < info.ContextWindowTokens) {
-					info.ContextWindowTokens = contextLength
-				}
-			}
-			if model.Capabilities.TrainedForToolUse != nil {
-				info.NativeToolsKnown = true
-				info.NativeToolsSupported = *model.Capabilities.TrainedForToolUse
-			}
-			return info, nil
-		}
-		return LocalModelRuntimeInfo{}, nil
-	}
-
 	u.Path = basePath + "/api/ps"
 	body, err := requestLocalModelMetadata(ctx, http.MethodGet, u.String(), apiKey, nil)
 	if err != nil {
@@ -322,8 +264,12 @@ func DiscoverLocalModelRuntime(ctx context.Context, provider, apiURL, apiKey, mo
 		return LocalModelRuntimeInfo{}, err
 	}
 	info := LocalModelRuntimeInfo{}
+	latestID := modelID
+	if strings.LastIndex(modelID, ":") <= strings.LastIndex(modelID, "/") {
+		latestID += ":latest"
+	}
 	for _, model := range running.Models {
-		if model.Model != modelID && model.Name != modelID {
+		if model.Model != modelID && model.Name != modelID && model.Model != latestID && model.Name != latestID {
 			continue
 		}
 		if model.ContextLength >= 4_096 && model.ContextLength <= 4_194_304 {
@@ -345,6 +291,7 @@ func DiscoverLocalModelRuntime(ctx context.Context, provider, apiURL, apiKey, mo
 	}
 	if shown.Capabilities != nil {
 		info.NativeToolsKnown = true
+		info.Vision = LocalModelVision{Known: true, Supported: hasVisionCapability(*shown.Capabilities, false)}
 		for _, capability := range *shown.Capabilities {
 			info.NativeToolsSupported = info.NativeToolsSupported || strings.EqualFold(capability, "tools")
 		}
@@ -352,20 +299,41 @@ func DiscoverLocalModelRuntime(ctx context.Context, provider, apiURL, apiKey, mo
 	return info, nil
 }
 
-// ApplyLocalRuntimeContext fills an omitted top-level context window and
-// exposes tool support from the active instance. Explicit user values win.
+func localCatalogModel(ctx context.Context, provider, apiURL, apiKey, modelID string) (modelservice.Model, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	request := Config{Provider: provider, ApiURL: apiURL, ApiKey: apiKey, ControllerProxy: GlobalConfig.ControllerProxy}
+	catalog, err := request.ListModelCatalog(ctx)
+	model, _ := modelservice.FindCatalogModel(catalog, modelID)
+	return request.DescribeCatalogModel(ctx, model), err
+}
+
+// ApplyLocalRuntimeContext records runtime facts for the selected primary.
+// Explicit preferences are kept in the profile, while facts stay in memory.
 func ApplyLocalRuntimeContext(ctx context.Context, cfg *Config) (LocalModelRuntimeInfo, error) {
-	if cfg == nil || !IsLocalProvider(cfg.Provider) || len(cfg.Models) > 0 {
+	if cfg == nil {
 		return LocalModelRuntimeInfo{}, nil
 	}
-	if cfg.ContextWindowTokens > 0 && cfg.UseNativeTools {
+	primary := cfg.ConfigForModel(cfg.EffectiveModels()[0])
+	if !IsLocalProvider(primary.Provider) || primary.ModelName == "" {
 		return LocalModelRuntimeInfo{}, nil
 	}
-	info, err := DiscoverLocalModelRuntime(ctx, cfg.Provider, cfg.ApiURL, cfg.ApiKey, cfg.ModelName)
-	cfg.LocalNativeToolsAvailable = info.NativeToolsKnown && info.NativeToolsSupported
-	if cfg.ContextWindowTokens <= 0 && info.ContextWindowTokens > 0 {
-		cfg.ContextWindowTokens = info.ContextWindowTokens
-		cfg.LocalContextDiscovered = true
+	// Keep the pre-existing scope in which tool availability was probed.
+	probeTools := len(cfg.Models) == 0 && (cfg.ContextWindowTokens <= 0 || !cfg.UseNativeTools)
+	vision := strings.ToLower(strings.TrimSpace(primary.VisionMode))
+	if !probeTools && primary.ContextWindowTokens > 0 && vision != "" && vision != "auto" {
+		return LocalModelRuntimeInfo{}, nil
+	}
+	info, err := DiscoverLocalModelRuntime(ctx, primary.Provider, primary.ApiURL, primary.ApiKey, primary.ModelName)
+	if probeTools {
+		cfg.LocalNativeToolsAvailable = info.NativeToolsKnown && info.NativeToolsSupported
+	}
+	vision = "auto"
+	if info.Vision.Known {
+		vision = mapBool(info.Vision.Supported, "enabled", "disabled")
+	}
+	cfg.liveModelCatalog = &modelCatalogCapabilities{
+		endpoint: primary.catalogEndpoint(), context: info.ContextWindowTokens, vision: vision, source: "local-runtime",
 	}
 	return info, err
 }
@@ -381,7 +349,10 @@ func requestLocalModelMetadata(ctx context.Context, method, endpoint, apiKey str
 	if key := strings.TrimSpace(apiKey); key != "" && key != "none" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, err := HTTPClient(4 * time.Second).Do(req)
+	client := HTTPClient(4 * time.Second)
+	defer client.CloseIdleConnections()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

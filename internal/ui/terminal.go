@@ -20,6 +20,9 @@ const mouseTrackingOff = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"
 // DisableMouseTracking asks the terminal to stop sending pointer reports.
 // It does not change raw mode, the alternate screen, or the cursor.
 func DisableMouseTracking() {
+	if envTruthy("DEEPSENTRY_NO_VT") {
+		return
+	}
 	if !term.IsTerminal(int(os.Stdout.Fd())) && !term.IsTerminal(int(os.Stdin.Fd())) {
 		return
 	}
@@ -29,6 +32,9 @@ func DisableMouseTracking() {
 // ResetTerminalState 恢复终端到正常 shell 模式。
 // survey / TUI / ANSI 流式输出可能留下 raw mode、鼠标模式、备用屏或 bracketed paste，导致 zsh 无法识别后续命令。
 func ResetTerminalState() {
+	if envTruthy("DEEPSENTRY_NO_VT") {
+		return
+	}
 	if !term.IsTerminal(int(os.Stdout.Fd())) && !term.IsTerminal(int(os.Stdin.Fd())) {
 		return
 	}

@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"ai-edr/internal/analyzer"
+	"encoding/json"
 	"fmt"
 	"net"
 	"regexp"
@@ -12,7 +14,7 @@ import (
 
 const maxSessionCoreClues = 48
 
-// CoreClue 是从用户目标、工具输出和子 Agent 交接中提取的高信号事实。
+// CoreClue 是从用户目标和执行结果中提取的高信号线索。
 // 它属于当前会话，会随 checkpoint 保存，但不会自动写入跨会话 Memory。
 type CoreClue struct {
 	Kind     string `json:"kind"`
@@ -37,6 +39,15 @@ func (s *AgentState) ObserveCoreClues(text, source string) {
 		return
 	}
 	clues := extractCoreClues(text, source)
+	s.MergeCoreClues(clues)
+}
+
+// MergeCoreClues preserves the provenance of checkpointed observations rather
+// than reconstructing discoveries from a model's handoff text.
+func (s *AgentState) MergeCoreClues(clues []CoreClue) {
+	if s == nil {
+		return
+	}
 	if len(clues) == 0 {
 		return
 	}
@@ -71,6 +82,85 @@ func (s *AgentState) ObserveCoreClues(text, source string) {
 			}
 		}
 		s.CoreClues = append(s.CoreClues[:drop], s.CoreClues[drop+1:]...)
+	}
+}
+
+func actionProducesCoreEvidence(action AgentAction) bool {
+	switch action.Type {
+	case ActionExecute, ActionReadFile, ActionGrep, ActionGlob, ActionLS:
+		return true
+	case ActionTool:
+		switch action.ToolName {
+		case "tool_catalog", "mcp_prompt", "skill_market", "privacy_redact", "settings_apply":
+			return false
+		}
+		return action.ToolName != ""
+	case ActionToolBatch:
+		return false // individual results carry their own tool identities
+	}
+	return false
+}
+
+func (s *AgentState) observeActionEvidence(action AgentAction, result *ActionResult) {
+	if s == nil || result == nil {
+		return
+	}
+	if action.Type == ActionToolBatch {
+		for _, item := range result.ToolResults {
+			child := AgentAction{Type: ActionTool, ToolName: item.Name}
+			if actionProducesCoreEvidence(child) {
+				s.ObserveCoreClues(item.Output, "tool/"+item.Name)
+			}
+		}
+		return
+	}
+	if actionProducesCoreEvidence(action) {
+		s.ObserveCoreClues(result.Output, "action/"+string(action.Type))
+	}
+}
+
+// Model summaries, task handoffs and Skill/catalog examples are not new
+// observations. Native call IDs or legacy action/result pairs identify which
+// historical text actually came from an executed operation.
+func (s *AgentState) observeHistoryEvidence(history []analyzer.Message) {
+	calls := map[string]AgentAction{}
+	var preceding AgentAction
+	for _, message := range history {
+		if message.ProtectedReport {
+			continue
+		}
+		switch message.Role {
+		case "assistant":
+			preceding = AgentAction{}
+			_ = json.Unmarshal([]byte(message.Content), &preceding)
+			for _, call := range message.ToolCalls {
+				a := AgentAction{Type: ActionTool, ToolName: call.Function.Name}
+				if call.Function.Name == "agent_action" {
+					a = AgentAction{}
+					_ = json.Unmarshal([]byte(call.Function.Arguments), &a)
+				}
+				if call.Function.Name == "skill" {
+					a.Type = ActionLoadSkill
+				}
+				calls[call.ID] = a
+			}
+		case "tool":
+			a, ok := calls[message.ToolCallID]
+			if !ok && message.Name != "agent_action" {
+				a = AgentAction{Type: ActionTool, ToolName: message.Name}
+			}
+			if actionProducesCoreEvidence(a) {
+				s.ObserveCoreClues(message.Content, "history/tool/"+a.ToolName)
+			}
+		case "user":
+			if strings.HasPrefix(message.Content, "Output:") {
+				if actionProducesCoreEvidence(preceding) {
+					s.ObserveCoreClues(message.Content, "history/output/"+string(preceding.Type))
+				}
+			} else if analyzer.IsRealUserTurn(message) {
+				s.ObserveCoreClues(message.Content, "history/user")
+			}
+		}
 	}
 }
 

@@ -1,11 +1,8 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
+	"slices"
 	"testing"
-
-	"github.com/spf13/viper"
 )
 
 func TestNormalizeChatURL(t *testing.T) {
@@ -169,7 +166,7 @@ func TestProviderDefaultsOfficialLatestModels(t *testing.T) {
 		urlPart  string
 		protocol string
 	}{
-		{"openai", "gpt-6-astra", "api.openai.com/v1", ProtocolOpenAIResponses},
+		{"openai", "gpt-6.2-astra", "api.openai.com/v1", ProtocolOpenAIResponses},
 		{"anthropic", "claude-opus-5-5", "api.anthropic.com/v1", ProtocolAnthropicMessages},
 		{"google", "gemini-3.8-flash", "generativelanguage.googleapis.com/v1beta/openai", ProtocolOpenAIChat},
 		{"qwen", "qwen3.8-max", "dashscope.aliyuncs.com/compatible-mode/v1", ProtocolOpenAIChat},
@@ -237,27 +234,6 @@ func TestResponsesURLPreserved(t *testing.T) {
 	}
 }
 
-func TestInitConfigAcceptsUppercaseBenchmarkKeys(t *testing.T) {
-	old := GlobalConfig
-	defer func() {
-		GlobalConfig = old
-		viper.Reset()
-	}()
-
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	data := []byte("provider: custom\napi_url: http://example.test/v1\napi_key: test\nmodel_name: test\nBENCHMARK_BASE_URL: https://tsecbench.example\nBENCHMARK_TOKEN: token-123\n")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	viper.Reset()
-	if err := InitConfig(path); err != nil {
-		t.Fatalf("InitConfig: %v", err)
-	}
-	if GlobalConfig.BenchmarkBaseURL != "https://tsecbench.example" || GlobalConfig.BenchmarkToken != "token-123" {
-		t.Fatalf("benchmark config not loaded: %#v", GlobalConfig)
-	}
-}
-
 func contains(s, sub string) bool {
 	return len(s) >= len(sub) && (s == sub || len(sub) == 0 || indexOf(s, sub) >= 0)
 }
@@ -300,7 +276,7 @@ func TestProtocolEndpointRouting(t *testing.T) {
 }
 func TestModelSuggestionsExcludeRetiredAndUnverifiedIDs(t *testing.T) {
 	openai := ProviderModelSuggestions("openai")
-	if len(openai) < 3 || openai[0] != "gpt-6-astra" || openai[1] != "gpt-6-sol" || openai[2] != "gpt-6-luna" {
+	if !slices.Equal(openai, []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"}) {
 		t.Fatalf("openai suggestions=%v", openai)
 	}
 	for _, id := range openai {

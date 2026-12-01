@@ -53,7 +53,7 @@ func TestSyntheticFeedbackDoesNotBecomeUserFollowUp(t *testing.T) {
 
 func TestCommitFinishDoesNotCreateSyntheticUserTurn(t *testing.T) {
 	h := []analyzer.Message{{Role: "user", Content: "真实需求"}}
-	CommitFinishToHistory(&h, AgentAction{Type: ActionFinish, FinalReport: "完成"}, "完成")
+	CommitFinishToHistory(&h, AgentAction{Type: ActionFinish, FinalReport: "完成"}, "完成", nil)
 	if got := CountUserTurns(h); got != 1 {
 		t.Fatalf("finish summary must not inflate user turns: got %d history=%#v", got, h)
 	}

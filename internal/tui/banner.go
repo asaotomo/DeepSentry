@@ -15,33 +15,36 @@ import (
 
 // StartupInfo TUI 首次载入欢迎面板数据。
 type StartupInfo struct {
-	Version       string
-	BuildTime     string
-	ModelInfo     string
-	ConnInfo      string
-	ConfigPath    string
-	ReportPath    string
-	OS            string
-	Arch          string
-	Username      string
-	Hostname      string
-	WorkDir       string
-	ModeLine      string
-	ToolCount     int
-	SubAgentCount int
-	SkillCount    int
-	MCPCount      int
-	ChatSummary   string
-	MCPSummary    string // 例如 "2 个已连接 · fofamap 15 · hx0-hawkeye 51"
-	TargetCount   int
-	MaxSteps      int
-	BatchMode     bool
-	NativeTools   bool
-	SessionID     string
-	AwaitGoal     bool
-	Notices       []string
-	Tip           string // 进入 TUI 时固定；空则在 NewAgentModel 中随机抽取一次
-	StartedAt     string // 进入 TUI 时固定，Banner 时间行不随刷新变化
+	Version          string
+	BuildTime        string
+	ModelInfo        string
+	ConnInfo         string
+	ConfigPath       string
+	ReportPath       string
+	OS               string
+	Arch             string
+	Username         string
+	Hostname         string
+	WorkDir          string
+	ModeLine         string
+	ToolCount        int
+	SubAgentCount    int
+	SkillCount       int
+	MCPCount         int
+	ChatSummary      string
+	PrivacySummary   string
+	SchedulerEnabled bool
+	MCPSummary       string // 例如 "2 个已连接 · fofamap 15 · hx0-hawkeye 51"
+	TargetCount      int
+	MaxSteps         int
+	AdaptiveSteps    bool
+	BatchMode        bool
+	NativeTools      bool
+	SessionID        string
+	AwaitGoal        bool
+	Notices          []string
+	Tip              string // 进入 TUI 时固定；空则在 NewAgentModel 中随机抽取一次
+	StartedAt        string // 进入 TUI 时固定，Banner 时间行不随刷新变化
 }
 
 func (s StartupInfo) isEmpty() bool {
@@ -93,13 +96,21 @@ func renderCompactWelcomeBanner(info StartupInfo, width int) string {
 		compactBannerSection("模型", firstNonEmpty(info.ModelInfo, "-"), innerW),
 		compactBannerSection("连接", firstNonEmpty(info.ConnInfo, "本地模式"), innerW),
 	)
+	if note := firstNotice(info.Notices); note != "" {
+		rows = append(rows, bannerLabeledLines("提醒", note, innerW)...)
+	}
 	if summary := strings.TrimSpace(info.MCPSummary); summary != "" {
 		rows = append(rows, compactBannerSection("MCP", summary, innerW))
 	}
+	if info.PrivacySummary != "" {
+		rows = append(rows, compactBannerSection("脱敏", info.PrivacySummary, innerW))
+	}
 	rows = append(rows,
 		compactBannerSection("聊天", firstNonEmpty(info.ChatSummary, "未开启"), innerW),
+		compactBannerSection("步数", stepBudgetSummary(info.MaxSteps, info.AdaptiveSteps), innerW),
 		compactBannerSection("小技巧", firstNonEmpty(info.Tip, "Tab 聚焦输入框"), innerW),
 		compactBannerSection("就绪", compactReadyText(info), innerW),
+		compactBannerSection("提示", bannerCommandHint(info.SchedulerEnabled), innerW),
 	)
 	return renderChromeBox(rows, width, styleBannerBorder)
 }
@@ -232,7 +243,7 @@ func buildBannerRight(info StartupInfo, width int, tip string) []string {
 		mcpSummary = fmt.Sprintf("%d 个已连接", info.MCPCount)
 	}
 
-	steps := fmt.Sprintf("最多 %d 步/任务", max(info.MaxSteps, 30))
+	steps := stepBudgetSummary(info.MaxSteps, info.AdaptiveSteps)
 	if info.BatchMode {
 		steps += " · Batch 已开"
 	}
@@ -255,6 +266,9 @@ func buildBannerRight(info StartupInfo, width int, tip string) []string {
 	if mcpSummary != "" {
 		lines = append(lines, bannerLabeledLines("MCP", mcpSummary, width)...)
 	}
+	if info.PrivacySummary != "" {
+		lines = append(lines, bannerSection("脱敏", info.PrivacySummary, width))
+	}
 	lines = append(lines,
 		bannerSection("聊天", firstNonEmpty(info.ChatSummary, "未开启"), width),
 		bannerSection("步数", steps, width),
@@ -267,10 +281,28 @@ func buildBannerRight(info StartupInfo, width int, tip string) []string {
 	if sid := truncateStr(info.SessionID, 24); sid != "" {
 		lines = append(lines, bannerSection("会话", sid, width))
 	}
+	lines = append(lines, bannerSection("提示", bannerCommandHint(info.SchedulerEnabled), width))
 	if note := firstNotice(info.Notices); note != "" {
-		lines = append(lines, bannerSection("提示", note, width))
+		lines = append(lines, bannerSection("提醒", note, width))
 	}
 	return lines
+}
+
+func stepBudgetSummary(maxSteps int, adaptive bool) string {
+	if adaptive {
+		return "自适应 · 按任务进展调整"
+	}
+	if maxSteps <= 0 {
+		maxSteps = 30
+	}
+	return fmt.Sprintf("最多 %d 步/任务", maxSteps)
+}
+
+func bannerCommandHint(schedulerEnabled bool) string {
+	if schedulerEnabled {
+		return "/settings 改设置 · /schedule 看定时任务"
+	}
+	return "/settings 后直接描述想改的设置"
 }
 
 // bannerLabeledLines 给更长的新功能提示或 MCP 清单预留两行。

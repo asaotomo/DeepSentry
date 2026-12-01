@@ -24,9 +24,19 @@ func TestFormatCatalog(t *testing.T) {
 
 func TestRegistryCount(t *testing.T) {
 	ConfigureEnabled(nil, nil)
-	const releaseToolCount = 79
+	const releaseToolCount = 82
 	if got := CountEnabled(); got != releaseToolCount {
 		t.Fatalf("enabled tool count = %d, want release count %d; update the release docs and this gate together", got, releaseToolCount)
+	}
+}
+
+func TestCatalogQueryReportsCandidateTokensAndStaysBounded(t *testing.T) {
+	detail := FormatCatalogDetail("", "安全 检查 日志 文件 网络")
+	if !strings.Contains(detail, "候选 ") || !strings.Contains(detail, "token") || !strings.Contains(detail, "name 精确加载") {
+		t.Fatalf("ranked catalog did not report its token cost:\n%s", detail)
+	}
+	if catalogTokens(detail) > catalogCandidateTokenBudget*4 {
+		t.Fatalf("ranked catalog grew without a candidate cap: %d tokens", catalogTokens(detail))
 	}
 }
 
@@ -175,7 +185,6 @@ func TestWorkflowContractsRejectIncompleteOrWrongTypedCalls(t *testing.T) {
 		{"fleet_file", map[string]string{"action": "download", "remote_path": "/tmp/a"}, "local_path"},
 		{"tcp_forward", map[string]string{"action": "start", "listen_port": "abc", "target_host": "127.0.0.1", "target_port": "80"}, "必须是整数"},
 		{"schedule_task", map[string]string{"action": "remove"}, "id"},
-		{"tsecbench", map[string]string{"action": "submit", "unique_code": "demo"}, "flag"},
 		{"browser_browse", map[string]string{"action": "open"}, "url"},
 		{"browser_browse", map[string]string{"action": "follow"}, "selector"},
 		{"browser_interact", map[string]string{"action": "click"}, "selector"},

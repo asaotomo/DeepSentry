@@ -3,6 +3,8 @@ package analyzer
 import (
 	"ai-edr/internal/config"
 	"ai-edr/internal/mcp"
+	"ai-edr/internal/modelservice"
+	"ai-edr/internal/security"
 	deepsentrytools "ai-edr/internal/tools"
 	"bufio"
 	"bytes"
@@ -36,12 +38,14 @@ type LLMResult struct {
 	ModelID          string
 	Attempts         int
 	Failovers        int
+	privacy          *modelservice.Redactor
 }
 
 type LLMToolCall struct {
 	ID        string
 	Name      string
 	Arguments string
+	Extra     map[string]json.RawMessage
 }
 
 type PartialStreamError struct {
@@ -51,6 +55,24 @@ type PartialStreamError struct {
 
 func (e *PartialStreamError) Error() string { return "partial stream response: " + e.Err.Error() }
 func (e *PartialStreamError) Unwrap() error { return e.Err }
+
+type invalidToolArgumentsError struct{}
+
+func (*invalidToolArgumentsError) Error() string {
+	return "invalid JSON tool arguments: 模型工具参数不完整，未执行任何工具"
+}
+
+func validateLLMToolArguments(result LLMResult) error {
+	for _, call := range result.ToolCalls {
+		if strings.TrimSpace(call.Arguments) != "" && !json.Valid([]byte(call.Arguments)) {
+			return &invalidToolArgumentsError{}
+		}
+	}
+	if strings.TrimSpace(result.ToolCallArgs) != "" && !json.Valid([]byte(result.ToolCallArgs)) {
+		return &invalidToolArgumentsError{}
+	}
+	return nil
+}
 
 type TokenUsage struct {
 	PromptTokens       int  `json:"prompt_tokens,omitempty"`
@@ -111,6 +133,122 @@ func CallLLMWithRetryContext(ctx context.Context, messages []Message, useNativeT
 	return callLLMWithUsageContext(ctx, messages, useNativeTools, onStream, nil)
 }
 
+// InterpretOperatorSetting asks only the configured primary model for a
+// settings decision. It has no conversation history, tools or model failover.
+func InterpretOperatorSetting(ctx context.Context, cfg config.Config, instruction, utterance string, schema json.RawMessage) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.EffectiveLLMTimeout())*time.Second)
+	defer cancel()
+	// Settings now include structured config edits and regex generation. Honor
+	// the selected model's thinking mode instead of forcing the intent fast path.
+	text, err := completePrimaryOperatorRequest(ctx, cfg, instruction, utterance, 4096, false, schema)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("主模型设置请求未完成：%s", security.RedactSensitiveText(truncateStr(err.Error(), 500)))
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("当前模型未返回设置决定，本次未写入配置")
+	}
+	return text, nil
+}
+
+// CompleteOperatorRequest sends an explicit, tool-free request to the primary
+// model. Requests have no previous conversation, failover or tool access.
+func CompleteOperatorRequest(ctx context.Context, cfg config.Config, instruction, utterance string, outputTokens int, images ...ImageAttachment) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.EffectiveLLMTimeout())*time.Second)
+	defer cancel()
+	text, err := completePrimaryOperatorRequest(ctx, cfg, instruction, utterance, outputTokens, false, nil, images...)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "", errors.New("模型请求已超时")
+	}
+	return text, err
+}
+
+// ErrPrimaryImageUnsupported is a provider's explicit image capability rejection.
+var ErrPrimaryImageUnsupported = errors.New("主模型接口明确不支持图像输入")
+
+// CompleteOperatorDecision uses JSON mode where the configured Chat
+// Completions service supports it. The caller still validates the decision.
+func CompleteOperatorDecision(ctx context.Context, cfg config.Config, instruction, utterance string, outputTokens int, schema json.RawMessage) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.EffectiveLLMTimeout())*time.Second)
+	defer cancel()
+	text, err := completePrimaryOperatorRequest(ctx, cfg, instruction, utterance, outputTokens, true, schema)
+	if stopped := ctx.Err(); stopped != nil {
+		return "", stopped
+	}
+	if err == nil && strings.TrimSpace(text) == "" {
+		return "", errors.New("主模型未返回最终意图")
+	}
+	return text, err
+}
+
+func completePrimaryOperatorRequest(ctx context.Context, cfg config.Config, instruction, utterance string, outputTokens int, fast bool, schema json.RawMessage, images ...ImageAttachment) (string, error) {
+	cfg = cfg.ConfigForModel(cfg.EffectiveModels()[0])
+	if len(images) != 0 && !cfg.EffectiveModelCapabilities().SupportsVision {
+		return "", errors.New("当前主模型不支持图像输入")
+	}
+	if cfg.IsDeepSeek() {
+		if fast {
+			cfg.ThinkingMode = "disabled"
+			cfg.ReasoningEffort = "auto"
+		} else {
+			// DeepSeek charges thinking and the answer against one completion
+			// limit. Leave room for both within any operator-configured cap.
+			if cfg.EffectiveThinkingMode() == "enabled" {
+				switch cfg.EffectiveReasoningEffort() {
+				case "low":
+					outputTokens += 4_096
+				case "max":
+					outputTokens += 16_384
+				default:
+					outputTokens += 8_192
+				}
+			}
+		}
+	}
+	if !fast && cfg.ReservedOutputTokens > 0 {
+		outputTokens = min(outputTokens, cfg.ReservedOutputTokens)
+	}
+	cfg.ReservedOutputTokens = outputTokens
+	messages := []Message{{Role: "system", Content: instruction}, {Role: "user", Content: utterance, Attachments: images}}
+	if len(schema) > 0 && cfg.IsOpenAICompatible() && !cfg.IsOpenAIResponses() {
+		format := operatorDecisionFormat(cfg, schema)
+		if len(format) > 0 && !isKnownUnsupported(cfg, "response_format") {
+			result, err := callOpenAICompatibleFormat(ctx, cfg, messages, false, nil, format)
+			if !explicitlyUnsupported(err, "response_format") {
+				return operatorDecisionContent(result, err)
+			}
+			rememberUnsupported(cfg, "response_format")
+		}
+	}
+	result, err := callLLMOnce(ctx, cfg, messages, false, nil)
+	if len(images) > 0 && rejectsImageInput(err) {
+		return "", ErrPrimaryImageUnsupported
+	}
+	return operatorDecisionContent(result, err)
+}
+
+func operatorDecisionFormat(cfg config.Config, schema json.RawMessage) json.RawMessage {
+	if cfg.IsDeepSeek() {
+		return json.RawMessage(`{"type":"json_object"}`)
+	}
+	if cfg.Provider == string(config.ProviderLMStudio) || cfg.Provider == string(config.ProviderLlamaCPP) {
+		format, _ := json.Marshal(map[string]any{"type": "json_schema", "json_schema": map[string]any{
+			"name": "operator_decision", "strict": true, "schema": schema,
+		}})
+		return format
+	}
+	return nil
+}
+
+func operatorDecisionContent(result LLMResult, err error) (string, error) {
+	if err != nil || result.ToolCallName != "" || len(result.ToolCalls) != 0 {
+		return "", errors.New("主模型未完成本次请求")
+	}
+	return result.Content, nil
+}
+
 // Report every provider-returned usage record, including an empty/partial
 // response that is subsequently retried. Missing usage is never estimated.
 func callLLMWithUsageContext(ctx context.Context, messages []Message, useNativeTools bool, onStream func(string), onUsage func(TokenUsage)) (LLMResult, error) {
@@ -118,21 +256,28 @@ func callLLMWithUsageContext(ctx context.Context, messages []Message, useNativeT
 		ctx = context.Background()
 	}
 	ctx = withRequestToolsCache(ctx)
-	baseCfg := config.GlobalConfig
+	baseCfg := config.OperatorRuntimeSnapshot(config.GlobalConfig)
+	messages, privacy, err := protectAgentMessages(baseCfg, messages, ctx)
+	if err != nil {
+		return LLMResult{}, err
+	}
 	models := baseCfg.EffectiveModels()
 	hasImages := MessagesHaveImages(messages)
 	var lastErr error
 	totalAttempts := 0
+	toolFormatRepairUsed := false
 	compatibleModels := 0
 	for modelIndex, model := range models {
 		cfg := baseCfg.ConfigForModel(model)
+		if privacy != nil {
+			cfg.UserID = ""
+		}
 		if hasImages && !cfg.EffectiveModelCapabilities().SupportsVision {
 			continue
 		}
 		compatibleModels++
 		retries := model.MaxRetries
 		for attempt := 0; attempt <= retries; attempt++ {
-			totalAttempts++
 			if attempt > 0 {
 				delay := retryDelayForError(attempt, lastErr)
 				if delay > maxLLMRetryWait {
@@ -147,19 +292,39 @@ func callLLMWithUsageContext(ctx context.Context, messages []Message, useNativeT
 				}
 			}
 
-			result, err := callLLMOnce(ctx, cfg, messages, useNativeTools, onStream)
-			usage := result.Usage
-			var partial *PartialStreamError
-			if !usage.HasAny() && errors.As(err, &partial) {
-				usage = partial.Result.Usage
-			}
-			if onUsage != nil && usage.HasAny() {
-				onUsage(usage)
+			requestMessages := messages
+			var result LLMResult
+			var err error
+			for {
+				totalAttempts++
+				result, err = callLLMOnce(ctx, cfg, requestMessages, useNativeTools, onStream)
+				usage := result.Usage
+				var partial *PartialStreamError
+				if !usage.HasAny() && errors.As(err, &partial) {
+					usage = partial.Result.Usage
+				}
+				if onUsage != nil && usage.HasAny() {
+					onUsage(usage)
+				}
+				if err == nil {
+					err = validateLLMToolArguments(result)
+				}
+				var invalid *invalidToolArgumentsError
+				if toolFormatRepairUsed || !errors.As(err, &invalid) || ctx.Err() != nil {
+					break
+				}
+				// No tool has been dispatched. Regenerate once from the original
+				// protected request, without replaying malformed arguments or
+				// returning partial actions. Transport/length/filter failures do
+				// not enter this format-repair path.
+				toolFormatRepairUsed = true
+				requestMessages = append(append([]Message(nil), messages...), Message{Role: "system", Content: "上次响应的工具参数不是完整有效的 JSON，所有工具均未执行。请根据原始请求重新生成完整的 JSON 工具参数，正确转义引号与换行，保留已有脱敏标记；不要声称上次操作已完成。"})
 			}
 			if err == nil && !hasActionableLLMOutput(result) {
 				err = errors.New("empty response: no content or tool call")
 			}
 			if err == nil {
+				result.privacy = privacy
 				result.ModelID = model.ID
 				result.Attempts = totalAttempts
 				result.Failovers = modelIndex
@@ -404,10 +569,39 @@ type responsesContentBlock struct {
 }
 
 type responsesFunctionCall struct {
-	Type      string `json:"type"`
-	CallID    string `json:"call_id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
+	Type      string                     `json:"type"`
+	CallID    string                     `json:"call_id"`
+	Name      string                     `json:"name"`
+	Arguments string                     `json:"arguments"`
+	Extra     map[string]json.RawMessage `json:"-"`
+}
+
+func (call responsesFunctionCall) MarshalJSON() ([]byte, error) {
+	payload := map[string]json.RawMessage{
+		"type":      mustRawJSON(call.Type),
+		"call_id":   mustRawJSON(call.CallID),
+		"name":      mustRawJSON(call.Name),
+		"arguments": mustRawJSON(call.Arguments),
+	}
+	for name, value := range call.Extra {
+		switch name {
+		case "type", "call_id", "name", "arguments":
+			continue
+		}
+		if len(bytes.TrimSpace(value)) == 0 || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			continue
+		}
+		payload[name] = append(json.RawMessage(nil), value...)
+	}
+	return json.Marshal(payload)
+}
+
+func mustRawJSON(value string) json.RawMessage {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return json.RawMessage(`""`)
+	}
+	return raw
 }
 
 type responsesFunctionCallOutput struct {
@@ -421,21 +615,44 @@ type responsesReasoningItem struct {
 	Content []responsesContentBlock `json:"content"`
 }
 
+type responsesOutputItem struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+	Role      string `json:"role"`
+	Content   []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content"`
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (item *responsesOutputItem) UnmarshalJSON(data []byte) error {
+	type alias responsesOutputItem
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, name := range []string{"type", "id", "call_id", "name", "arguments", "role", "content"} {
+		delete(fields, name)
+	}
+	*item = responsesOutputItem(decoded)
+	if len(fields) > 0 {
+		item.Extra = fields
+	}
+	return nil
+}
+
 type responsesResponse struct {
-	Status     string `json:"status"`
-	OutputText string `json:"output_text"`
-	Output     []struct {
-		Type      string `json:"type"`
-		ID        string `json:"id"`
-		CallID    string `json:"call_id"`
-		Name      string `json:"name"`
-		Arguments string `json:"arguments"`
-		Role      string `json:"role"`
-		Content   []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-	} `json:"output"`
+	Status            string                `json:"status"`
+	OutputText        string                `json:"output_text"`
+	Output            []responsesOutputItem `json:"output"`
 	IncompleteDetails struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
@@ -526,7 +743,7 @@ func callOpenAIResponses(ctx context.Context, cfg config.Config, messages []Mess
 				id = strings.TrimSpace(out.ID)
 			}
 			if strings.TrimSpace(out.Name) != "" {
-				calls = append(calls, LLMToolCall{ID: id, Name: out.Name, Arguments: out.Arguments})
+				calls = append(calls, LLMToolCall{ID: id, Name: out.Name, Arguments: out.Arguments, Extra: out.Extra})
 			}
 		case "reasoning":
 			for _, c := range out.Content {
@@ -614,7 +831,7 @@ func buildOpenAIResponsesInput(messages []Message) (interface{}, error) {
 				for _, call := range message.ToolCalls {
 					items = append(items, responsesFunctionCall{
 						Type: "function_call", CallID: call.ID,
-						Name: call.Function.Name, Arguments: call.Function.Arguments,
+						Name: call.Function.Name, Arguments: call.Function.Arguments, Extra: call.Extra,
 					})
 				}
 			}
@@ -715,6 +932,10 @@ func canRejectRequestFeature(err error) bool {
 }
 
 func callOpenAICompatible(ctx context.Context, cfg config.Config, messages []Message, withTools bool, onStream func(string)) (LLMResult, error) {
+	return callOpenAICompatibleFormat(ctx, cfg, messages, withTools, onStream, nil)
+}
+
+func callOpenAICompatibleFormat(ctx context.Context, cfg config.Config, messages []Message, withTools bool, onStream func(string), format json.RawMessage) (LLMResult, error) {
 	url := config.NormalizeChatURL(cfg.ApiURL)
 	useStream := onStream != nil
 	chatMessages, err := buildOpenAIChatMessages(messages)
@@ -722,11 +943,12 @@ func callOpenAICompatible(ctx context.Context, cfg config.Config, messages []Mes
 		return LLMResult{}, err
 	}
 	reqBody := ChatRequest{
-		Model:       cfg.ModelName,
-		Messages:    chatMessages,
-		Stream:      useStream,
-		Temperature: effectiveTemperature(cfg),
-		MaxTokens:   cfg.EffectiveModelCapabilities().ReservedOutputTokens,
+		Model:          cfg.ModelName,
+		Messages:       chatMessages,
+		Stream:         useStream,
+		Temperature:    effectiveTemperature(cfg),
+		MaxTokens:      cfg.EffectiveModelCapabilities().ReservedOutputTokens,
+		ResponseFormat: format,
 	}
 	if cfg.IsDeepSeek() {
 		thinking := cfg.EffectiveThinkingMode() == "enabled"
@@ -807,7 +1029,7 @@ func callOpenAICompatible(ctx context.Context, cfg config.Config, messages []Mes
 	if len(msg.ToolCalls) > 0 {
 		calls := make([]LLMToolCall, 0, len(msg.ToolCalls))
 		for _, call := range msg.ToolCalls {
-			calls = append(calls, LLMToolCall{ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments})
+			calls = append(calls, LLMToolCall{ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments, Extra: call.Extra})
 		}
 		result := LLMResult{Content: msg.Content, ReasoningContent: msg.ReasoningContent, ToolCallID: calls[0].ID, ToolCallName: calls[0].Name, ToolCallArgs: calls[0].Arguments, ToolCalls: calls, Usage: chatResp.Usage}
 		return result, finishReasonError(chatResp.Choices[0].FinishReason, result)
@@ -874,16 +1096,9 @@ func isAvailableNativeTool(name string) bool {
 type streamChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content          string `json:"content"`
-			ReasoningContent string `json:"reasoning_content,omitempty"`
-			ToolCalls        []struct {
-				Index    int    `json:"index"`
-				ID       string `json:"id"`
-				Function struct {
-					Name      string `json:"name"`
-					Arguments string `json:"arguments"`
-				} `json:"function"`
-			} `json:"tool_calls"`
+			Content          string           `json:"content"`
+			ReasoningContent string           `json:"reasoning_content,omitempty"`
+			ToolCalls        []streamToolCall `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -921,9 +1136,10 @@ func callOpenAICompatibleStream(ctx context.Context, url string, cfg config.Conf
 	var content strings.Builder
 	var reasoningContent strings.Builder
 	type toolCallBuilder struct {
-		id   strings.Builder
-		name strings.Builder
-		args strings.Builder
+		id    string
+		name  string
+		args  strings.Builder
+		extra map[string]json.RawMessage
 	}
 	toolBuilders := make(map[int]*toolCallBuilder)
 	var usage TokenUsage
@@ -932,6 +1148,7 @@ func callOpenAICompatibleStream(ctx context.Context, url string, cfg config.Conf
 	maxResponseBytes := maxLLMResponseBytes(cfg)
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+stream:
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, ":") {
@@ -962,20 +1179,37 @@ func callOpenAICompatibleStream(ctx context.Context, url string, cfg config.Conf
 		if choice.Delta.ReasoningContent != "" {
 			reasoningContent.WriteString(choice.Delta.ReasoningContent)
 		}
-		for _, call := range choice.Delta.ToolCalls {
-			builder := toolBuilders[call.Index]
+		for _, delta := range choice.Delta.ToolCalls {
+			call := delta.Call
+			builder := toolBuilders[delta.Index]
 			if builder == nil {
 				builder = &toolCallBuilder{}
-				toolBuilders[call.Index] = builder
+				toolBuilders[delta.Index] = builder
 			}
-			builder.id.WriteString(call.ID)
-			builder.name.WriteString(call.Function.Name)
+			if call.ID != "" {
+				if builder.id != "" && builder.id != call.ID {
+					partialErr = errors.New("stream tool call ID changed within one index")
+					break stream
+				}
+				builder.id = call.ID
+			}
+			if call.Function.Name != "" {
+				if builder.name != "" && builder.name != call.Function.Name {
+					partialErr = errors.New("stream tool name changed within one index")
+					break stream
+				}
+				builder.name = call.Function.Name
+			}
 			builder.args.WriteString(call.Function.Arguments)
+			builder.extra = mergeToolCallExtras(builder.extra, call.Extra)
 		}
 		delta := choice.Delta.Content
 		toolBytes := 0
 		for _, builder := range toolBuilders {
-			toolBytes += builder.id.Len() + builder.name.Len() + builder.args.Len()
+			toolBytes += len(builder.id) + len(builder.name) + builder.args.Len()
+			for name, value := range builder.extra {
+				toolBytes += len(name) + len(value)
+			}
 		}
 		if int64(content.Len()+reasoningContent.Len()+len(delta)+toolBytes) > maxResponseBytes {
 			return LLMResult{Usage: usage}, fmt.Errorf("LLM 流式响应超过上限 %d 字节", maxResponseBytes)
@@ -999,10 +1233,7 @@ func callOpenAICompatibleStream(ctx context.Context, url string, cfg config.Conf
 	calls := make([]LLMToolCall, 0, len(indexes))
 	for _, index := range indexes {
 		builder := toolBuilders[index]
-		call := LLMToolCall{ID: builder.id.String(), Name: builder.name.String(), Arguments: builder.args.String()}
-		if strings.TrimSpace(call.Arguments) != "" && !json.Valid([]byte(call.Arguments)) {
-			partialErr = fmt.Errorf("invalid JSON tool arguments for %s", call.Name)
-		}
+		call := LLMToolCall{ID: builder.id, Name: builder.name, Arguments: builder.args.String(), Extra: builder.extra}
 		calls = append(calls, call)
 	}
 	result := LLMResult{Content: content.String(), ReasoningContent: reasoningContent.String(), ToolCalls: calls, Usage: usage}
@@ -1013,6 +1244,9 @@ func callOpenAICompatibleStream(ctx context.Context, url string, cfg config.Conf
 	}
 	if partialErr == nil {
 		partialErr = finishReasonError(finishReason, result)
+	}
+	if partialErr == nil {
+		partialErr = validateLLMToolArguments(result)
 	}
 	if partialErr != nil {
 		return result, &PartialStreamError{Result: result, Err: partialErr}
@@ -1173,7 +1407,6 @@ func callAnthropic(ctx context.Context, cfg config.Config, messages []Message, u
 		Messages:  msgs,
 	}
 	if cfg.IsDeepSeek() {
-		reqBody.MaxTokens = cfg.EffectiveModelCapabilities().ReservedOutputTokens
 		if userID := strings.TrimSpace(cfg.UserID); userID != "" {
 			reqBody.Metadata = &anthropicMetadata{UserID: userID}
 		}
@@ -1293,13 +1526,21 @@ func callAnthropic(ctx context.Context, cfg config.Config, messages []Message, u
 // anthropicMaxTokens reserves room for Claude 5 adaptive thinking, which shares
 // the max_tokens budget. Operators can still pin ReservedOutputTokens.
 func anthropicMaxTokens(cfg config.Config) int {
-	if cfg.ReservedOutputTokens > 0 {
-		return cfg.ReservedOutputTokens
+	caps := cfg.EffectiveModelCapabilities()
+	if cfg.IsDeepSeek() {
+		return caps.ReservedOutputTokens
 	}
-	if anthropicUsesAdaptiveThinking(cfg.ModelName) {
-		return 65536
+	budget := cfg.ReservedOutputTokens
+	if budget <= 0 {
+		budget = caps.ReservedOutputTokens
+		if anthropicUsesAdaptiveThinking(cfg.ModelName) {
+			budget = 65_536
+		}
 	}
-	return cfg.EffectiveModelCapabilities().ReservedOutputTokens
+	if caps.MaxOutputTokens > 0 {
+		budget = min(budget, caps.MaxOutputTokens)
+	}
+	return budget
 }
 
 func anthropicEffort(model string) string {
@@ -1490,15 +1731,19 @@ func truncateHistoryFallbackToBudget(history *[]Message, keepRecent int, pinnedC
 		context.WriteString(trimContextText(pinnedContext, 8000))
 		context.WriteString("\n")
 	}
-	if priorSummary != "" {
-		context.WriteString("【上一次有效摘要】\n")
-		context.WriteString(trimContextText(priorSummary, 8000))
-		context.WriteString("\n")
+	var parts []Message
+	if priorSummary.Content != "" {
+		context.WriteString("【上一次有效摘要】")
+		parts = append(parts, Message{Role: "system", Content: context.String()})
+		priorSummary.Content = trimContextText(priorSummary.Content, 8000)
+		parts = append(parts, priorSummary)
+		context.Reset()
 	}
 	context.WriteString("较早原始对话已省略；以上固定信息与最近步骤继续有效。")
-	contextMessage := Message{
-		Role:    "system",
-		Content: context.String(),
+	parts = append(parts, Message{Role: "system", Content: context.String()})
+	contextMessage, err := compactedHistoryMessage(parts)
+	if err != nil {
+		contextMessage = Message{Role: "system", Content: "【前情提要】无法安全保存摘要，请参考最近的对话。", ProtectedReport: true}
 	}
 	if tokenBudget > 0 {
 		remaining := tokenBudget - EstimateMessagesTokens([]Message{contextMessage})
@@ -1526,7 +1771,7 @@ func truncateHistoryFallbackToBudget(history *[]Message, keepRecent int, pinnedC
 
 func isGPT6ReasoningModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
-	for _, id := range []string{"gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
+	for _, id := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
 		if m == id || strings.HasPrefix(m, id+"-20") {
 			return true
 		}

@@ -61,13 +61,26 @@ func HostIncidentBaseline(rt Runtime, args map[string]string) (string, error) {
 	lines := argInt(args, "lines", 300, 2000)
 	steps := []evidenceStep{
 		{name: "主机健康", run: func() (string, error) { return TargetHealthSummary(rt) }},
-		{name: "进程", run: func() (string, error) { return ProcessList(rt, limit) }},
+		{name: "进程", run: func() (string, error) { return ProcessList(rt, limit, "") }},
 		{name: "监听端口", run: func() (string, error) { return PortListen(rt) }},
 		{name: "网络连接", run: func() (string, error) { return NetConnections(rt, "all") }},
 		{name: "登录审计", run: func() (string, error) { return LoginAudit(rt, lines) }},
 		{name: "服务与启动项", run: func() (string, error) { return ServiceUnits(rt, "", limit) }},
+		{name: "持久化只读", run: func() (string, error) { return PersistenceSnapshot(rt) }},
 	}
 	return runEvidenceWorkflow("主机应急基线", steps, argInt(args, "concurrency", 3, 6)), nil
+}
+
+func PersistenceSnapshot(rt Runtime) (string, error) {
+	if rt.Exec == nil {
+		return "", fmt.Errorf("执行器未初始化")
+	}
+	cmd := `{ echo '## ssh authorized_keys'; find /root /home /etc/ssh -maxdepth 3 -name authorized_keys -type f 2>/dev/null | head -n 20 | while read -r f; do echo "-- $f"; head -n 5 "$f"; done; echo '## ld.so.preload'; if [ -f /etc/ld.so.preload ]; then head -n 20 /etc/ld.so.preload; else echo '(无文件)'; fi; echo '## cron'; ls -l /etc/crontab /etc/cron.d /var/spool/cron /var/spool/cron/crontabs 2>/dev/null | head -n 40; echo '## shell startup'; ls -l /etc/profile /etc/bash.bashrc /etc/profile.d /root/.bashrc /root/.profile /root/.bash_profile 2>/dev/null | head -n 40; }`
+	if rt.IsWindows {
+		cmd = windowsPowerShellCommand(`Write-Output '## Run'; Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue; Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue; Write-Output '## ScheduledTasks'; Get-ScheduledTask | Select-Object -First 30 TaskName,State,TaskPath`)
+	}
+	out, err := rt.Exec.Run(cmd)
+	return fmt.Sprintf("%s 持久化只读\n%s\n说明: 这是启动项和授权公钥的只读摘录，不是入侵结论。\n", rt.tag(), truncate(out, 12000)), err
 }
 
 func WebShellHunt(rt Runtime, args map[string]string) (string, error) {
@@ -82,7 +95,7 @@ func WebShellHunt(rt Runtime, args map[string]string) (string, error) {
 	}
 	steps := []evidenceStep{
 		{name: "Web 目录可疑代码", run: func() (string, error) { return SecretScan(rt, root, pattern, limit) }},
-		{name: "进程", run: func() (string, error) { return ProcessList(rt, limit) }},
+		{name: "进程", run: func() (string, error) { return ProcessList(rt, limit, "") }},
 		{name: "外联与监听", run: func() (string, error) { return NetConnections(rt, "all") }},
 		{name: "Web/脚本启动项", run: func() (string, error) { return ServiceUnitAudit(rt, "php", limit) }},
 	}

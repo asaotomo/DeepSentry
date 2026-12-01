@@ -269,6 +269,7 @@ func (r *Runner) executeInspection(ctx context.Context, task Task, now time.Time
 	}
 	command := inspectionCommand()
 	failures := 0
+	skippedHosts := 0
 	var b strings.Builder
 	b.WriteString("# DeepSentry 定时巡检报告\n\n")
 	b.WriteString(fmt.Sprintf("- 任务: %s\n", task.Name))
@@ -287,20 +288,38 @@ func (r *Runner) executeInspection(ctx context.Context, task Task, now time.Time
 		if len(selected) == 0 {
 			return "", "", fmt.Errorf("没有匹配的巡检目标")
 		}
+		var runnable []config.TargetConfig
+		var skipped []string
 		for _, t := range selected {
-			if t.DeviceType != "" && t.DeviceType != "linux" {
-				return "", "", fmt.Errorf("设备 %s 需要 inspection.devices 检查项；禁止将 Linux 命令用于网络设备", t.Name)
+			if reason := executor.HostInspectionSkipReason(t); reason != "" {
+				skipped = append(skipped, fmt.Sprintf("- %s：%s", executor.TargetDisplayName(t), reason))
+				continue
 			}
+			runnable = append(runnable, t)
 		}
-		results := executor.RunFleet(selected, "all", command, 3)
+		b.WriteString("本报告是只读采集。未配置 inspection.devices 判定规则。成功只表示命令返回了输出，不表示主机健康。\n\n")
+		skippedHosts = len(skipped)
+		if len(skipped) > 0 {
+			b.WriteString("## 未执行\n\n")
+			b.WriteString(strings.Join(skipped, "\n"))
+			b.WriteString("\n\n")
+		}
+		if len(runnable) == 0 {
+			reportPath, err := writeScheduleReport(task.ID, now, b.String())
+			if err != nil {
+				return "", "", err
+			}
+			return reportPath, "", fmt.Errorf("没有可执行主机采集的目标；网络设备和文件协议需要 inspection.devices%s", scheduleWordNote(r.Config, reportPath))
+		}
+		results := executor.RunFleet(runnable, "all", command, 3)
 		for _, item := range results {
 			if !item.Success || strings.TrimSpace(item.Output) == "" {
 				failures++
 			}
 		}
 		b.WriteString(executor.FormatFleetResults(results))
-	} else if executor.Current != nil {
-		out, err := executor.Current.Run(command)
+	} else if executor.Active() != nil {
+		out, err := executor.Active().Run(command)
 		b.WriteString("## 当前目标\n\n")
 		b.WriteString("```text\n")
 		b.WriteString(truncateReport(out, 24000))
@@ -308,6 +327,9 @@ func (r *Runner) executeInspection(ctx context.Context, task Task, now time.Time
 		if err != nil {
 			failures++
 			b.WriteString(fmt.Sprintf("\n执行错误: %v\n", err))
+		} else if strings.TrimSpace(out) == "" {
+			failures++
+			b.WriteString("\n命令没有输出，不能写成正常。\n")
 		}
 	} else {
 		return "", "", fmt.Errorf("执行器未初始化")
@@ -318,9 +340,22 @@ func (r *Runner) executeInspection(ctx context.Context, task Task, now time.Time
 		return "", "", err
 	}
 	if failures > 0 {
-		return reportPath, "", fmt.Errorf("%d 个目标采集失败；报告保留失败详情", failures)
+		return reportPath, "", fmt.Errorf("%d 个目标采集失败；报告保留失败详情%s", failures, scheduleWordNote(r.Config, reportPath))
 	}
-	return reportPath, "基础状态采集完成（未配置设备判定规则，需复核），报告: " + reportPath, nil
+	message := "基础状态采集完成（未配置设备判定规则，需复核），报告: " + reportPath
+	if skippedHosts > 0 {
+		message += fmt.Sprintf("；%d 台因设备类型未执行 Linux 采集", skippedHosts)
+	}
+	message += scheduleWordNote(r.Config, reportPath)
+	return reportPath, message, nil
+}
+
+func scheduleWordNote(cfg config.Config, markdownPath string) string {
+	report, err := inspection.CompileMarkdown(cfg, markdownPath)
+	if err != nil || strings.TrimSpace(report.Word) == "" {
+		return ""
+	}
+	return "；Word: " + report.Word
 }
 
 func (r *Runner) executeAgent(ctx context.Context, task Task, now time.Time) (string, string, error) {

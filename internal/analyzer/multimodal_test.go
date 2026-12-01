@@ -45,6 +45,20 @@ func imageMessage(t *testing.T) Message {
 	return Message{Role: "user", Content: "分析截图", Attachments: []ImageAttachment{attachment}}
 }
 
+func TestImageAttachmentRejectsChangesBeforeUpload(t *testing.T) {
+	attachment := imageMessage(t).Attachments[0]
+	original, err := os.ReadFile(attachment.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(attachment.Path, append(original, 0), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := attachment.ReadBytes(); data != nil || err == nil || !strings.Contains(err.Error(), "图片在加入会话后已发生变化") {
+		t.Fatalf("a changed file should not be returned as the selected image: %v", err)
+	}
+}
+
 func TestOpenAIChatSerializesPathBackedImageDataURL(t *testing.T) {
 	message := imageMessage(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,6 +132,9 @@ func TestResponsesAndAnthropicSerializeImagesUsingNativeBlockShapes(t *testing.T
 }
 
 func TestVisionRoutingSkipsTextOnlyModelAndUsesVisionFallback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	original := config.GlobalConfig
 	t.Cleanup(func() { config.GlobalConfig = original })
 	var textHits atomic.Int32
@@ -147,6 +164,9 @@ func TestVisionRoutingSkipsTextOnlyModelAndUsesVisionFallback(t *testing.T) {
 }
 
 func TestLocalVisualModelWithNonVisualNameSendsImageWhenEnabled(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	original := config.GlobalConfig
 	t.Cleanup(func() { config.GlobalConfig = original })
 	var received atomic.Bool

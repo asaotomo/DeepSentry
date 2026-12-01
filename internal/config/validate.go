@@ -2,17 +2,28 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"ai-edr/internal/modelservice"
+	"ai-edr/internal/serialconsole"
 )
 
 // ValidateRuntimeConfig rejects ambiguous or unsupported runtime state before
 // it can reach an executor. Zero-valued tuning fields retain their documented
 // auto/default semantics.
 func ValidateRuntimeConfig(cfg Config) error {
+	if err := modelservice.ValidatePrivacyRuntimeConfig(cfg.Privacy); err != nil {
+		return err
+	}
+	if cfg.DeepSeekTools.Enabled && !cfg.DeepSeekTools.HasKey() {
+		return fmt.Errorf("启用 DeepSeek 扩展能力时必须填写 deepseek_tools.api_key")
+	}
 	for key, n := range map[string]int{"execution_budget.max_steps": cfg.ExecutionBudget.MaxSteps, "execution_budget.subagent_max_steps": cfg.ExecutionBudget.SubagentMaxSteps, "execution_budget.extension_steps": cfg.ExecutionBudget.ExtensionSteps, "execution_budget.no_progress_steps": cfg.ExecutionBudget.NoProgressSteps} {
 		if n < 0 || n > 1000 {
 			return fmt.Errorf("%s 必须是 0-1000", key)
@@ -72,7 +83,7 @@ func ValidateRuntimeConfig(cfg Config) error {
 	if strings.TrimSpace(cfg.ModelName) == "" {
 		return fmt.Errorf("model_name 不能为空")
 	}
-	if cfg.Temperature < 0 || cfg.Temperature > 2 {
+	if math.IsNaN(cfg.Temperature) || cfg.Temperature < 0 || cfg.Temperature > 2 {
 		return fmt.Errorf("temperature 必须在 0~2 之间")
 	}
 	if err := validateHTTPURL("api_url", cfg.ApiURL); err != nil {
@@ -82,13 +93,13 @@ func ValidateRuntimeConfig(cfg Config) error {
 	if profile != "" && profile != "auto" && profile != ModelProfileCompact && profile != ModelProfileBalanced && profile != ModelProfileFull {
 		return fmt.Errorf("model_profile=%q 无效；可选 auto|compact|balanced|full", cfg.ModelProfile)
 	}
-	if cfg.ModelParameterB < 0 {
-		return fmt.Errorf("model_parameter_b 不能为负数")
+	if math.IsNaN(cfg.ModelParameterB) || math.IsInf(cfg.ModelParameterB, 0) || cfg.ModelParameterB < 0 {
+		return fmt.Errorf("model_parameter_b 必须是非负有限数字")
 	}
 	if cfg.ContextWindowTokens != 0 && (cfg.ContextWindowTokens < 4_096 || cfg.ContextWindowTokens > 4_194_304) {
 		return fmt.Errorf("context_window_tokens 必须为 0(auto) 或 4096~4194304")
 	}
-	if cfg.ContextUtilization != 0 && (cfg.ContextUtilization < 0.40 || cfg.ContextUtilization > 0.90) {
+	if math.IsNaN(cfg.ContextUtilization) || cfg.ContextUtilization != 0 && (cfg.ContextUtilization < 0.40 || cfg.ContextUtilization > 0.90) {
 		return fmt.Errorf("context_utilization 必须为 0(auto) 或 0.40~0.90")
 	}
 	if cfg.ReservedOutputTokens < 0 || cfg.NativeToolLimit < 0 {
@@ -123,6 +134,9 @@ func ValidateRuntimeConfig(cfg Config) error {
 	}
 	if cfg.LLMTimeoutSec < 0 || cfg.LLMRetries < 0 || cfg.SSHCommandTimeoutSec < 0 || cfg.SSHMaxOutputBytes < 0 || cfg.MaxSteps < 0 || cfg.SubAgentMaxSteps < 0 {
 		return fmt.Errorf("timeout/retries/output/max_steps 配置不能为负数")
+	}
+	if int64(cfg.LLMTimeoutSec) > MaxLLMTimeoutSeconds {
+		return fmt.Errorf("llm_timeout_sec 超出可用时间范围")
 	}
 	if cfg.SSHConnectTimeoutSec < 0 || cfg.SSHConnectTimeoutSec > 120 {
 		return fmt.Errorf("ssh_connect_timeout_sec 必须在 0-120 之间")
@@ -186,8 +200,20 @@ func ValidateRuntimeConfig(cfg Config) error {
 	targetProtocol := strings.ToLower(strings.TrimSpace(cfg.TargetProtocol))
 	switch targetProtocol {
 	case "", "local", "ssh", "sftp", "telnet", "ftp":
+	case "console":
+		if err := serialconsole.ValidateSettings(strings.TrimSpace(cfg.ConsolePort), cfg.ConsoleBaud); err != nil {
+			return fmt.Errorf("Console 配置无效: %w", err)
+		}
+		if cfg.ConsoleLoginTimeoutSec < 0 || cfg.ConsoleLoginTimeoutSec > 3600 || cfg.ConsoleCommandTimeoutSec < 0 || cfg.ConsoleCommandTimeoutSec > 3600 {
+			return fmt.Errorf("Console 登录和命令超时须为 0–3600 秒")
+		}
+		if raw := strings.TrimSpace(cfg.ConsoleAuthPromptRegex); raw != "" {
+			if _, err := regexp.Compile(raw); err != nil {
+				return fmt.Errorf("console_auth_prompt_regex 无效: %w", err)
+			}
+		}
 	default:
-		return fmt.Errorf("target_protocol=%q 无效；可选 local|ssh|sftp|telnet|ftp", cfg.TargetProtocol)
+		return fmt.Errorf("target_protocol=%q 无效；可选 local|ssh|sftp|telnet|ftp|console", cfg.TargetProtocol)
 	}
 	policy := strings.ToLower(strings.TrimSpace(cfg.SSHHostKeyPolicy))
 	switch policy {
@@ -251,6 +277,9 @@ func validateModelChain(cfg Config) error {
 		if err := validateHTTPURL(fmt.Sprintf("models[%d].api_url", index), endpoint.ApiURL); err != nil {
 			return err
 		}
+		if math.IsNaN(endpoint.Temperature) || endpoint.Temperature < 0 || endpoint.Temperature > 2 {
+			return fmt.Errorf("models[%d].temperature 必须在 0~2 之间", index)
+		}
 		if model.MaxRetries < 0 || model.MaxRetries > 10 {
 			return fmt.Errorf("models[%d].max_retries 必须为 0~10", index)
 		}
@@ -270,11 +299,17 @@ func validateModelChain(cfg Config) error {
 
 func validateHTTPURL(name, raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		return fmt.Errorf("%s 必须是有效的 HTTP(S) URL", name)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf("%s 仅支持 http/https", name)
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("%s 端口必须在 1-65535 之间", name)
+		}
 	}
 	return nil
 }

@@ -37,6 +37,24 @@ func renderMarkdownReport(markdown string, width int) string {
 	return styleAnswer.Width(styleRenderWidth(styleAnswer, width)).Render(fitRenderedBlock(rendered, innerW))
 }
 
+func renderOperatorReply(markdown, title, timestamp string, width int) string {
+	if width <= 0 {
+		width = 80
+	}
+	card := lipgloss.NewStyle().Border(terminalBorder(), false, false, false, true).Padding(0, 1)
+	if width >= 90 && !ui.LegacyConsole() {
+		card = card.MarginLeft(2)
+	}
+	if ui.ColorEnabled() {
+		card = card.Foreground(colorText).BorderForeground(colorAccent)
+	}
+	innerW := max(1, width-card.GetHorizontalFrameSize())
+	header := mdH1Style.Render(title) + "  " + mdMutedStyle.Render(strings.TrimSpace(timestamp))
+	header = wrapDisplay(header, innerW)
+	body := renderMarkdownBlocks(markdown, innerW)
+	return card.Width(styleRenderWidth(card, width)).Render(fitRenderedBlock(header+"\n\n"+body, innerW))
+}
+
 func renderMarkdownAsk(markdown, timestamp string, width int) string {
 	if width <= 0 {
 		width = 80
@@ -118,7 +136,7 @@ func renderMarkdownBlocks(markdown string, width int) string {
 			continue
 		}
 
-		out = append(out, strings.Split(wrapDisplay(renderInlineMarkdown(trimmed), max(1, width)), "\n")...)
+		out = append(out, strings.Split(wrapDisplay(renderTerminalInlineMarkdown(trimmed), max(1, width)), "\n")...)
 	}
 	return strings.TrimRight(strings.Join(out, "\n"), "\n")
 }
@@ -182,6 +200,10 @@ func isMarkdownIconPrefix(cluster string) bool {
 }
 
 func parseMarkdownList(line string) (string, string, bool) {
+	cluster, rest := firstDisplayCluster(line)
+	if number, ok := ui.KeycapNumber(cluster); ok && strings.TrimSpace(rest) != "" {
+		return number + ".", strings.TrimSpace(rest), true
+	}
 	if len(line) >= 2 {
 		prefix := line[:2]
 		if prefix == "- " || prefix == "* " || prefix == "+ " {
@@ -195,15 +217,19 @@ func parseMarkdownList(line string) (string, string, bool) {
 }
 
 func renderMarkdownListItem(marker, text string, width int) string {
-	markerW := displayWidth(marker) + 1
+	gap := " "
+	if strings.HasSuffix(marker, ".") {
+		gap = "  "
+	}
+	markerW := displayWidth(marker) + len(gap)
 	if width <= markerW {
-		return wrapDisplay(renderInlineMarkdown(marker+" "+text), max(1, width))
+		return wrapDisplay(renderTerminalInlineMarkdown(marker+gap+text), max(1, width))
 	}
 	bodyW := max(1, width-markerW)
-	wrapped := strings.Split(wrapDisplay(renderInlineMarkdown(text), bodyW), "\n")
+	wrapped := strings.Split(wrapDisplay(renderTerminalInlineMarkdown(text), bodyW), "\n")
 	for i, line := range wrapped {
 		if i == 0 {
-			wrapped[i] = mdListMarker.Render(marker) + " " + line
+			wrapped[i] = mdListMarker.Render(marker) + gap + line
 		} else {
 			wrapped[i] = strings.Repeat(" ", markerW) + line
 		}
@@ -212,33 +238,65 @@ func renderMarkdownListItem(marker, text string, width int) string {
 }
 
 func renderInlineMarkdown(line string) string {
+	return renderInlineMarkdownWithFallback(line, false)
+}
+
+func renderTerminalInlineMarkdown(line string) string {
+	return renderInlineMarkdownWithFallback(line, true)
+}
+
+func renderInlineMarkdownWithFallback(line string, terminalFallback bool) string {
 	var b strings.Builder
+	var previous string
+	writePart := func(text string, style *lipgloss.Style, normalize bool) {
+		if text == "" {
+			return
+		}
+		if normalize {
+			text = normalizeEmojiSpacing(text)
+		}
+		first, _ := firstDisplayCluster(text)
+		if needsEmojiSeparator(previous, first) {
+			b.WriteByte(' ')
+		}
+		// Remember the source boundary before a legacy icon becomes [OK],
+		// otherwise the next styled run loses its separating space again.
+		previous = lastDisplayCluster(text)
+		if normalize && terminalFallback {
+			text = ui.TerminalText(text)
+		}
+		if style != nil {
+			b.WriteString(style.Render(text))
+		} else {
+			b.WriteString(text)
+		}
+	}
 	for len(line) > 0 {
 		codeStart := strings.Index(line, "`")
 		boldStart := strings.Index(line, "**")
 		switch {
 		case codeStart >= 0 && (boldStart < 0 || codeStart < boldStart):
-			b.WriteString(normalizeEmojiSpacing(line[:codeStart]))
+			writePart(line[:codeStart], nil, true)
 			rest := line[codeStart+1:]
 			if end := strings.Index(rest, "`"); end >= 0 {
-				b.WriteString(mdCodeStyle.Render(rest[:end]))
+				writePart(rest[:end], &mdCodeStyle, false)
 				line = rest[end+1:]
 			} else {
-				b.WriteString("`" + rest)
+				writePart("`"+rest, nil, false)
 				line = ""
 			}
 		case boldStart >= 0:
-			b.WriteString(normalizeEmojiSpacing(line[:boldStart]))
+			writePart(line[:boldStart], nil, true)
 			rest := line[boldStart+2:]
 			if end := strings.Index(rest, "**"); end >= 0 {
-				b.WriteString(mdBoldStyle.Render(normalizeEmojiSpacing(rest[:end])))
+				writePart(rest[:end], &mdBoldStyle, true)
 				line = rest[end+2:]
 			} else {
-				b.WriteString("**" + rest)
+				writePart("**"+rest, nil, false)
 				line = ""
 			}
 		default:
-			b.WriteString(normalizeEmojiSpacing(line))
+			writePart(line, nil, true)
 			line = ""
 		}
 	}
@@ -246,7 +304,7 @@ func renderInlineMarkdown(line string) string {
 }
 
 func markdownInlinePlain(line string) string {
-	return stripANSI(renderInlineMarkdown(ui.TerminalText(line)))
+	return stripANSI(renderTerminalInlineMarkdown(line))
 }
 
 func isMarkdownTableStart(lines []string, i int) bool {

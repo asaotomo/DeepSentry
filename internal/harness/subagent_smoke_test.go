@@ -28,7 +28,11 @@ func TestSubAgentRegistrySmokeAllSpecsRunToFinish(t *testing.T) {
 				if !strings.Contains(opts.ExtraPrompt, spec.SystemPrompt) {
 					t.Fatalf("sub-agent prompt missing system prompt for %s", spec.Name)
 				}
-				if !strings.Contains(opts.ExtraPrompt, "禁止委派子 Agent") {
+				if spec.CanDelegate {
+					if !strings.Contains(opts.ExtraPrompt, "可以委派") || !strings.Contains(opts.ExtraPrompt, "不能委派 ops-coordinator") {
+						t.Fatalf("coordinator prompt should allow one-level delegation")
+					}
+				} else if !strings.Contains(opts.ExtraPrompt, "禁止委派子 Agent") {
 					t.Fatalf("sub-agent prompt should forbid nested task delegation")
 				}
 				if calls == 1 {
@@ -41,7 +45,7 @@ func TestSubAgentRegistrySmokeAllSpecsRunToFinish(t *testing.T) {
 				return analyzer.AgentResponse{
 					Thought:     "done",
 					Action:      string(ActionFinish),
-					FinalReport: "SMOKE_OK " + spec.Name,
+					FinalReport: "已验证事实: SMOKE_OK " + spec.Name + "\n证据: /tmp/smoke\n不确定项: 无\n未执行: 无\nhttps://example.invalid/smoke",
 				}, nil
 			}
 			out, err := runner.Run(spec, "冒烟测试：执行一个低风险命令后返回结论", collector.SystemContext{}, false)
@@ -77,6 +81,12 @@ func TestSubAgentRegistrySmokeMetadataIsComplete(t *testing.T) {
 		if spec.MaxSteps <= 0 {
 			t.Fatalf("%s max steps must be positive", spec.Name)
 		}
+		if spec.Effect != subagent.EffectRead && spec.Effect != subagent.EffectChange {
+			t.Fatalf("%s effect must be read or change, got %q", spec.Name, spec.Effect)
+		}
+		if spec.CanDelegate && spec.Name != "ops-coordinator" {
+			t.Fatalf("only ops-coordinator may delegate, got %s", spec.Name)
+		}
 		if _, ok := subagent.Find(spec.Name); !ok {
 			t.Fatalf("Find should locate %s", spec.Name)
 		}
@@ -90,7 +100,7 @@ func TestSubAgentRegistrySmokeMetadataIsComplete(t *testing.T) {
 			t.Fatalf("registry prompt missing %s", spec.Name)
 		}
 	}
-	for _, want := range []string{"task_max_steps", "parallel_tasks", "subagent_max_steps"} {
+	for _, want := range []string{"task_max_steps", "parallel_tasks", "subagent_max_steps", "变更任务退回主 Agent"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("registry prompt missing capability hint %q", want)
 		}

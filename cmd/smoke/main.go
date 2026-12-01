@@ -41,10 +41,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "SSH FAIL: %v\n", err)
 		os.Exit(3)
 	}
-	defer executor.Current.Close()
-	fmt.Printf("Executor: remote=%v\n", executor.Current.IsRemote())
+	defer executor.Active().Close()
+	fmt.Printf("Executor: remote=%v\n", executor.Active().IsRemote())
 
-	out, err := executor.Current.Run("uname -a")
+	out, err := executor.Active().Run("uname -a")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "SSH RUN FAIL: %v\n", err)
 		os.Exit(4)

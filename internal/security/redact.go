@@ -10,13 +10,17 @@ import (
 	"strings"
 )
 
+// #nosec G101 -- Regex syntax for matching credential values; contains no credential.
+const auditCredentialValue = `("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,}\]，；。]+)`
+
 var (
-	credentialKVPattern   = regexp.MustCompile(`(?i)(["']?(?:password|passwd|pwd|token|secret|api[_-]?key|authorization|access[_-]?key|private[_-]?key)["']?\s*[:=]\s*)(["']?)([^"'\s,}\]]+)(["']?)`)
-	credentialFlagPattern = regexp.MustCompile(`(?i)((?:--?(?:password|passwd|pass|token|secret|api-key)|sshpass\s+-p)\s+)(["']?)([^"'\s]+)(["']?)`)
-	bearerPattern         = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
-	credentialURLPattern  = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^:/\s]+:)([^@\s/]+)(@)`)
-	privateKeyPattern     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	sensitiveJSONKey      = regexp.MustCompile(`(?i)(password|passwd|pwd|token|secret|api[_-]?key|authorization|access[_-]?key|private[_-]?key)`)
+	credentialKVPattern     = regexp.MustCompile(`(?i)(["']?(?:password|passwd|pwd|passphrase|token|secret|api[_-]?key|authorization|access[_-]?key|private[_-]?key|密码|口令|密钥)["']?(?:[\t ]*[（(][^（）()\r\n]{1,96}[）)])?(?:\s*[:：=是为]\s*|[\t ]+is[\t ]+))` + auditCredentialValue)
+	credentialFlagPattern   = regexp.MustCompile(`(?i)((?:--?(?:password|passwd|pass|token|secret|api-key)|sshpass\s+-p)\s+)` + auditCredentialValue)
+	credentialSpokenPattern = regexp.MustCompile(`(?i)((?:password|passwd|pwd|passphrase|密码|口令)[\t ]+)` + auditCredentialValue)
+	bearerPattern           = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	credentialURLPattern    = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^:/\s]+:)([^@\s/]+)(@)`)
+	privateKeyPattern       = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	sensitiveJSONKey        = regexp.MustCompile(`(?i)(password|passwd|pwd|passphrase|token|secret|api[_-]?key|authorization|access[_-]?key|private[_-]?key|密码|口令|密钥)`)
 )
 
 // RedactSensitiveText is the final egress guard for model history, reports,
@@ -33,8 +37,32 @@ func redactSensitiveTextWithSecrets(text string, secrets []string) string {
 	if text == "" {
 		return text
 	}
+	trimmed := strings.TrimSpace(text)
+	if len(trimmed) > 1 && (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid([]byte(trimmed)) {
+		decoder := json.NewDecoder(strings.NewReader(trimmed))
+		decoder.UseNumber()
+		var value any
+		if decoder.Decode(&value) == nil {
+			if data, err := json.Marshal(redactJSONValue(value, "", secrets)); err == nil {
+				return string(data)
+			}
+		}
+	}
 	for _, secret := range secrets {
-		text = strings.ReplaceAll(text, secret, "***")
+		// A copied JSON value may retain its escaped spelling in ordinary
+		// text. Remove the longer spelling first, including nested copies.
+		variants := []string{secret}
+		for range 2 {
+			encoded, _ := json.Marshal(variants[len(variants)-1])
+			escaped := string(encoded[1 : len(encoded)-1])
+			if escaped == variants[len(variants)-1] {
+				break
+			}
+			variants = append(variants, escaped)
+		}
+		for i := len(variants) - 1; i >= 0; i-- {
+			text = strings.ReplaceAll(text, variants[i], "***")
+		}
 	}
 	// Most checkpoint/tool-output strings contain no credential syntax. Avoid
 	// scanning every such string with five regular expressions.
@@ -42,15 +70,28 @@ func redactSensitiveTextWithSecrets(text string, secrets []string) string {
 	if !strings.Contains(lower, "pass") && !strings.Contains(lower, "pwd") &&
 		!strings.Contains(lower, "token") && !strings.Contains(lower, "secret") &&
 		!strings.Contains(lower, "key") && !strings.Contains(lower, "author") &&
-		!strings.Contains(lower, "bearer") && !strings.Contains(lower, "://") {
+		!strings.Contains(lower, "bearer") && !strings.Contains(lower, "://") &&
+		!strings.Contains(lower, "密码") && !strings.Contains(lower, "口令") && !strings.Contains(lower, "密钥") {
 		return text
 	}
 	text = privateKeyPattern.ReplaceAllString(text, "[PRIVATE KEY REDACTED]")
 	text = bearerPattern.ReplaceAllString(text, `${1}***`)
-	text = credentialKVPattern.ReplaceAllString(text, `${1}${2}***${4}`)
-	text = credentialFlagPattern.ReplaceAllString(text, `${1}${2}***${4}`)
+	text = redactCredentialMatches(credentialKVPattern, text)
+	text = redactCredentialMatches(credentialFlagPattern, text)
+	text = redactCredentialMatches(credentialSpokenPattern, text)
 	text = credentialURLPattern.ReplaceAllString(text, `${1}***${3}`)
 	return text
+}
+
+func redactCredentialMatches(pattern *regexp.Regexp, text string) string {
+	return pattern.ReplaceAllStringFunc(text, func(match string) string {
+		parts := pattern.FindStringSubmatch(match)
+		value := parts[2]
+		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+			return parts[1] + value[:1] + "***" + value[:1]
+		}
+		return parts[1] + "***"
+	})
 }
 
 // RedactJSON redacts decoded values before serializing them again. Applying
@@ -100,15 +141,18 @@ func redactJSONValue(value any, key string, secrets []string) any {
 }
 
 func configuredSecrets() []string {
-	cfg := config.GlobalConfig
+	cfg := config.CurrentConfig()
 	values := []string{
 		cfg.ApiKey,
+		cfg.DeepSeekTools.APIKey,
+		cfg.Search.APIKey,
+		cfg.Privacy.LocalAI.APIKey,
 		cfg.SSHPassword,
+		cfg.SSHKeyPassphrase,
 		cfg.SSHEnablePassword,
 		cfg.TelnetPassword,
 		cfg.TelnetEnablePassword,
 		cfg.FTPPassword,
-		cfg.BenchmarkToken,
 		cfg.DingTalkWebhook,
 		cfg.DingTalkSecret,
 		cfg.FeishuWebhook,
@@ -116,7 +160,10 @@ func configuredSecrets() []string {
 		cfg.EmailGatewayToken,
 	}
 	for _, target := range cfg.Targets {
-		values = append(values, target.Password, target.EnablePassword)
+		values = append(values, target.Password, target.KeyPassphrase, target.EnablePassword)
+	}
+	for _, model := range cfg.Models {
+		values = append(values, model.APIKey)
 	}
 	for _, server := range cfg.MCPServerConfigs {
 		for key, value := range server.Env {

@@ -25,6 +25,15 @@ func windowsConsoleInputMode(mode uint32) uint32 {
 	return mode
 }
 
+// Older conhost builds can accept VT output while rejecting VT input. Still
+// disable QuickEdit and mouse records instead of losing the entire mode change.
+func configureWindowsConsoleInput(mode uint32, setMode func(uint32) error) error {
+	if err := setMode(windowsConsoleInputMode(mode)); err == nil {
+		return nil
+	}
+	return setMode(windowsSurveyInputMode(mode))
+}
+
 // windowsSurveyInputMode keeps arrow keys and Tab as real console key events.
 // Virtual-terminal input turns Down into the bytes ESC [ B; survey then inserts
 // "[B" into the filter and the option list disappears. Mouse input stays off

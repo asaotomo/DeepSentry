@@ -30,22 +30,28 @@ type SystemContext struct {
 }
 
 // GetSystemContext 采集系统信息 (针对当前 Executor 指向的目标)
-func GetSystemContext() SystemContext {
+func GetSystemContext() SystemContext { return GetSystemContextWithExecutor(executor.Active()) }
+
+func GetSystemContextWithExecutor(ex executor.Executor) SystemContext {
+	mode := "local"
+	if reporter, ok := ex.(executor.ModeReporter); ok {
+		mode = reporter.Mode()
+	}
 	ctx := SystemContext{}
-	if executor.CurrentMode() == "sftp" {
-		ctx.OS = "SFTP 文件服务"
+	if mode == "sftp" || mode == "ftp" {
+		ctx.OS = strings.ToUpper(mode) + " 文件服务"
 		ctx.Arch = "unknown"
 		ctx.Hostname = "通过文件服务连接"
-		ctx.DeviceProtocol = "sftp"
+		ctx.DeviceProtocol = mode
 		ctx.Shell = "无远程 Shell"
 		return ctx
 	}
-	if reporter, ok := executor.Current.(executor.NetworkDeviceReporter); ok {
+	if reporter, ok := ex.(executor.NetworkDeviceReporter); ok {
 		info := reporter.NetworkDeviceInfo()
 		if info.Vendor != "" && info.Vendor != "linux" {
 			ctx.DeviceType = info.Vendor
 			ctx.DevicePrompt = info.Prompt
-			ctx.DeviceProtocol = executor.CurrentMode()
+			ctx.DeviceProtocol = mode
 			ctx.OS = networkDeviceOS(info.Vendor)
 			ctx.Arch = "Network Appliance"
 			ctx.Hostname = hostnameFromNetworkPrompt(info.Prompt)
@@ -60,11 +66,11 @@ func GetSystemContext() SystemContext {
 
 	// 辅助函数：通过当前 Executor 执行命令
 	run := func(cmd string) string {
-		if executor.Current == nil {
+		if ex == nil {
 			return ""
 		}
 		// 使用 Run 方法获取输出
-		out, _ := executor.Current.Run(cmd)
+		out, _ := ex.Run(cmd)
 		return strings.TrimSpace(out)
 	}
 
@@ -72,7 +78,7 @@ func GetSystemContext() SystemContext {
 	// 1. 核心修复：智能识别目标系统类型
 	// --------------------------------------------------------
 	isWindows := false
-	isRemote := executor.Current != nil && executor.Current.IsRemote()
+	isRemote := ex != nil && ex.IsRemote()
 
 	if !isRemote && runtime.GOOS == "windows" {
 		if local, ok := localWindowsContext(); ok {
@@ -201,7 +207,7 @@ func GetSystemContext() SystemContext {
 // can contradict native tool calling. Keep the clock out of the cached prefix.
 func (ctx SystemContext) GenerateAgentSystemPrompt() string {
 	mode := "local"
-	if executor.Current != nil && executor.Current.IsRemote() {
+	if executor.Active() != nil && executor.Active().IsRemote() {
 		mode = executor.CurrentMode()
 	}
 	role := "普通用户"
@@ -219,6 +225,9 @@ FTP 不支持 Shell，使用 file_download/file_upload/read_file/ls。不得脑�
 	if ctx.DeviceType != "" {
 		prompt += networkDevicePromptGuidance(ctx.DeviceType)
 	}
+	if executor.CurrentMode() == "console" {
+		prompt += "\nConsole 是 Agent 的设备执行通道；每次 execute 发送一条设备命令并读取提示符，按返回状态继续。用户无需手动操作；账号和密码由本机私有输入界面直接交给设备，勿让用户把凭据写进聊天。\n"
+	}
 	return prompt
 }
 
@@ -235,8 +244,14 @@ func (ctx SystemContext) GenerateSystemPrompt() string {
 	connectionType := "本地直连 (Local Mode)"
 	targetDesc := "当前目标即本机 (Target == Controller)"
 	networkGuidance := ""
-	if executor.Current != nil && executor.Current.IsRemote() {
+	if executor.Active() != nil && executor.Active().IsRemote() {
 		switch executor.CurrentMode() {
+		case "console":
+			connectionType = "Console 串口连接（Agent 直接执行设备命令）"
+			targetDesc = "你通过串口连接目标设备，execute 在设备上执行；用户用自然语言描述问题，无需手工运行命令。登录账号和密码由本机私有输入界面处理，不要索要或复述凭据。"
+			if ctx.DeviceType != "" {
+				networkGuidance = networkDevicePromptGuidance(ctx.DeviceType)
+			}
 		case "telnet":
 			connectionType = "Telnet 远程连接 (Telnet Mode)"
 			targetDesc = "你正在通过 Telnet 操作远程主机；可执行命令，但文件桥能力弱于 SSH/SFTP"

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"ai-edr/internal/modelservice"
+
 	"github.com/spf13/viper"
 	"golang.org/x/net/proxy"
 	"gopkg.in/yaml.v3"
@@ -50,6 +52,16 @@ func setReaderDefaults(reader *viper.Viper) {
 	reader.SetDefault("search.need_content", false)
 	reader.SetDefault("search.timeout_sec", DefaultSearchTimeoutSec)
 	reader.SetDefault("search.localization", "")
+	reader.SetDefault("deepseek_tools.enabled", false)
+	reader.SetDefault("deepseek_tools.api_key", "")
+	reader.SetDefault("privacy.engine", "rules")
+	reader.SetDefault("privacy.local_ai.provider", "lmstudio")
+	reader.SetDefault("privacy.local_ai.api_url", "")
+	reader.SetDefault("privacy.local_ai.api_key", "")
+	reader.SetDefault("privacy.local_ai.model_name", "")
+	reader.SetDefault("privacy.local_ai.timeout_sec", 20)
+	reader.SetDefault("privacy.local_ai.max_input_bytes", 64<<10)
+	reader.SetDefault("privacy.local_ai.on_failure", "rules")
 	reader.SetDefault("ssh_user", "root")
 	reader.SetDefault("ssh_host_key_policy", "accept-new")
 	reader.SetDefault("ssh_known_hosts_path", "~/.deepsentry/known_hosts")
@@ -72,7 +84,7 @@ func setReaderDefaults(reader *viper.Viper) {
 	reader.SetDefault("trace_enabled", true)
 	reader.SetDefault("trace_dir", "reports/traces")
 	reader.SetDefault("terminal_theme", "auto")
-	reader.SetDefault("llm_timeout_sec", 120)
+	reader.SetDefault("llm_timeout_sec", defaultLLMTimeoutSec)
 	reader.SetDefault("llm_retries", 3)
 	reader.SetDefault("ssh_command_timeout_sec", 90)
 	reader.SetDefault("ssh_max_output_bytes", 512*1024)
@@ -94,6 +106,11 @@ func setReaderDefaults(reader *viper.Viper) {
 	reader.SetDefault("scheduler_store", "reports/schedules/tasks.json")
 	reader.SetDefault("scheduler_interval_sec", 30)
 	reader.SetDefault("scheduler_timezone", "Local")
+	reader.SetDefault("console_port", "")
+	reader.SetDefault("console_baud", 0)
+	reader.SetDefault("console_device_type", "auto")
+	reader.SetDefault("console_login_timeout_sec", 20)
+	reader.SetDefault("console_command_timeout_sec", 90)
 	reader.SetDefault("dingtalk_webhook", "")
 	reader.SetDefault("dingtalk_secret", "")
 	reader.SetDefault("feishu_webhook", "")
@@ -103,8 +120,6 @@ func setReaderDefaults(reader *viper.Viper) {
 	reader.SetDefault("email_gateway_header", "Authorization")
 	reader.SetDefault("email_to", "")
 	reader.SetDefault("email_from", "")
-	reader.SetDefault("benchmark_base_url", "")
-	reader.SetDefault("benchmark_token", "")
 }
 
 // Config 结构体定义
@@ -123,21 +138,23 @@ type Config struct {
 	// --- Model capability / context adaptation ---
 	// Zero values use conservative auto-detection. Local runtimes should set
 	// context_window_tokens to their actual num_ctx/max_model_len for best use.
-	ModelProfile                string       `mapstructure:"model_profile"` // auto|compact|balanced|full
-	ModelParameterB             float64      `mapstructure:"model_parameter_b"`
-	ContextWindowTokens         int          `mapstructure:"context_window_tokens"`
-	LocalContextDiscovered      bool         `mapstructure:"-" json:"-" yaml:"-"`
-	LocalNativeToolsAvailable   bool         `mapstructure:"-" json:"-" yaml:"-"`
-	ContextUtilization          float64      `mapstructure:"context_utilization"`
-	ReservedOutputTokens        int          `mapstructure:"reserved_output_tokens"`
-	HistoryBudgetTokens         int          `mapstructure:"history_budget_tokens"`          // 0=48K working history; -1=context capacity
-	SubAgentHistoryBudgetTokens int          `mapstructure:"subagent_history_budget_tokens"` // 0=16K; -1=capacity
-	NativeToolLimit             int          `mapstructure:"native_tool_limit"`
-	VisionMode                  string       `mapstructure:"vision_mode"`      // auto|enabled|disabled
-	ThinkingMode                string       `mapstructure:"thinking_mode"`    // auto|enabled|disabled (DeepSeek)
-	ReasoningEffort             string       `mapstructure:"reasoning_effort"` // auto|minimal|low|medium|high|xhigh|max|ultra|none
-	UserID                      string       `mapstructure:"user_id"`          // optional DeepSeek user isolation
-	Search                      SearchConfig `mapstructure:"search"`
+	ModelProfile                string  `mapstructure:"model_profile"` // auto|compact|balanced|full
+	ModelParameterB             float64 `mapstructure:"model_parameter_b"`
+	ContextWindowTokens         int     `mapstructure:"context_window_tokens"`
+	LocalNativeToolsAvailable   bool    `mapstructure:"-" json:"-" yaml:"-"`
+	liveModelCatalog            *modelCatalogCapabilities
+	ContextUtilization          float64                           `mapstructure:"context_utilization"`
+	ReservedOutputTokens        int                               `mapstructure:"reserved_output_tokens"`
+	HistoryBudgetTokens         int                               `mapstructure:"history_budget_tokens"`          // 0=48K working history; -1=context capacity
+	SubAgentHistoryBudgetTokens int                               `mapstructure:"subagent_history_budget_tokens"` // 0=16K; -1=capacity
+	NativeToolLimit             int                               `mapstructure:"native_tool_limit"`
+	VisionMode                  string                            `mapstructure:"vision_mode"`      // auto|enabled|disabled
+	ThinkingMode                string                            `mapstructure:"thinking_mode"`    // auto|enabled|disabled (DeepSeek)
+	ReasoningEffort             string                            `mapstructure:"reasoning_effort"` // auto|minimal|low|medium|high|xhigh|max|ultra|none
+	UserID                      string                            `mapstructure:"user_id"`          // optional DeepSeek user isolation
+	Search                      SearchConfig                      `mapstructure:"search"`
+	DeepSeekTools               DeepSeekToolsConfig               `mapstructure:"deepseek_tools"`
+	Privacy                     modelservice.PrivacyRuntimeConfig `mapstructure:"privacy"`
 
 	// Runtime v3 is additive and can be rolled back to legacy without changing
 	// model or target configuration.
@@ -157,7 +174,14 @@ type Config struct {
 	SubAgentMaxSteps     int                   `mapstructure:"subagent_max_steps"`
 
 	// --- SSH 配置 ---
-	TargetProtocol           string         `mapstructure:"target_protocol"` // local|ssh|sftp|telnet|ftp，空值兼容旧 ssh_host
+	TargetProtocol           string         `mapstructure:"target_protocol"` // local|ssh|sftp|telnet|ftp|console，空值兼容旧 ssh_host
+	ConsolePort              string         `mapstructure:"console_port"`    // 留空时从本机设备中选择
+	ConsoleBaud              int            `mapstructure:"console_baud"`    // 0 表示被动检测
+	ConsoleDeviceType        string         `mapstructure:"console_device_type"`
+	ConsolePrompt            string         `mapstructure:"console_prompt"`
+	ConsoleAuthPromptRegex   string         `mapstructure:"console_auth_prompt_regex"`
+	ConsoleLoginTimeoutSec   int            `mapstructure:"console_login_timeout_sec"`
+	ConsoleCommandTimeoutSec int            `mapstructure:"console_command_timeout_sec"`
 	SSHHost                  string         `mapstructure:"ssh_host"`
 	SSHUser                  string         `mapstructure:"ssh_user"`
 	SSHPassword              string         `mapstructure:"ssh_password"`
@@ -229,10 +253,15 @@ type Config struct {
 	EmailGatewayHeader   string           `mapstructure:"email_gateway_header"`
 	EmailTo              string           `mapstructure:"email_to"`
 	EmailFrom            string           `mapstructure:"email_from"`
+}
 
-	// --- Benchmark platform integrations ---
-	BenchmarkBaseURL string `mapstructure:"benchmark_base_url"`
-	BenchmarkToken   string `mapstructure:"benchmark_token"`
+type DeepSeekToolsConfig struct {
+	Enabled bool   `mapstructure:"enabled"`
+	APIKey  string `mapstructure:"api_key"`
+}
+
+func (c Config) IsConsoleProfile() bool {
+	return strings.EqualFold(strings.TrimSpace(c.TargetProtocol), "console")
 }
 
 // EffectiveAgentRuntime returns the runtime used when callers construct a
@@ -389,7 +418,7 @@ type TargetConfig struct {
 	KeyPassphrase            string   `mapstructure:"key_passphrase" json:"key_passphrase"`
 	Prompt                   string   `mapstructure:"prompt" json:"prompt"`
 	AuthPromptRegex          string   `mapstructure:"auth_prompt_regex" json:"auth_prompt_regex"`
-	DeviceType               string   `mapstructure:"device_type" json:"device_type"`
+	DeviceType               string   `mapstructure:"device_type" json:"device_type" survey:"device_type"`
 	EnablePassword           string   `mapstructure:"enable_password" json:"enable_password"`
 	FTPTLSMode               string   `mapstructure:"ftp_tls_mode" json:"ftp_tls_mode"`
 	FTPTLSServerName         string   `mapstructure:"ftp_tls_server_name" json:"ftp_tls_server_name"`
@@ -420,6 +449,7 @@ type MCPServerConfig struct {
 
 // InitConfig 初始化配置 (核心加载逻辑)
 func InitConfig(cfgFile string) error {
+	ResetActiveConnection()
 	setViperDefaults()
 	if cfgFile != "" {
 		// 1. 如果用户通过命令行指定了文件，直接使用
@@ -450,7 +480,11 @@ func InitConfig(cfgFile string) error {
 	// 3. 开启环境变量自动覆盖
 	// 例如: export DEEPSENTRY_API_KEY="xxx" 会自动覆盖配置文件中的 api_key
 	viper.SetEnvPrefix("DEEPSENTRY")
+	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
 	viper.AutomaticEnv()
+	if err := viper.BindEnv("privacy.enabled"); err != nil {
+		return err
+	}
 
 	// 4. 读取配置文件
 	if err := viper.ReadInConfig(); err != nil {
@@ -515,20 +549,12 @@ func applyRawCaseSensitiveData(data []byte, cfg *Config) error {
 	}
 	var raw struct {
 		MCPServerConfigs []MCPServerConfig `yaml:"mcp_server_configs"`
-		BenchmarkBaseURL string            `yaml:"BENCHMARK_BASE_URL"`
-		BenchmarkToken   string            `yaml:"BENCHMARK_TOKEN"`
 	}
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	if raw.MCPServerConfigs != nil {
 		cfg.MCPServerConfigs = raw.MCPServerConfigs
-	}
-	if strings.TrimSpace(raw.BenchmarkBaseURL) != "" {
-		cfg.BenchmarkBaseURL = strings.TrimSpace(raw.BenchmarkBaseURL)
-	}
-	if strings.TrimSpace(raw.BenchmarkToken) != "" {
-		cfg.BenchmarkToken = strings.TrimSpace(raw.BenchmarkToken)
 	}
 	return nil
 }
@@ -600,7 +626,7 @@ func ControllerProxySummary(raw string) string {
 // configured HTTP CONNECT or SOCKS5 proxy. With no explicit proxy it dials
 // directly; environment HTTP_PROXY variables remain HTTP-only by design.
 func ControllerDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	return ControllerDialContextForProxy(ctx, network, addr, GlobalConfig.ControllerProxy)
+	return ControllerDialContextForProxy(ctx, network, addr, CurrentConfig().ControllerProxy)
 }
 
 func ControllerDialContextForProxy(ctx context.Context, network, addr, raw string) (net.Conn, error) {
@@ -715,8 +741,12 @@ func ControllerDialTimeout(network, addr string, timeout time.Duration) (net.Con
 // HTTPTransport returns a fresh controller-side transport honoring the same
 // startup/config proxy route as native TCP tools.
 func HTTPTransport() *http.Transport {
+	return httpTransportForProxy(CurrentConfig().ControllerProxy)
+}
+
+func httpTransportForProxy(proxyAddress string) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	raw := strings.TrimSpace(GlobalConfig.ControllerProxy)
+	raw := strings.TrimSpace(proxyAddress)
 	if raw == "" {
 		return tr
 	}
@@ -729,7 +759,9 @@ func HTTPTransport() *http.Transport {
 		tr.Proxy = http.ProxyURL(u)
 	case "socks5", "socks5h":
 		tr.Proxy = nil
-		tr.DialContext = ControllerDialContext
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return ControllerDialContextForProxy(ctx, network, addr, raw)
+		}
 	}
 	return tr
 }
@@ -753,8 +785,31 @@ func SaveConfig() error {
 }
 
 func WriteConfigAsPrivate(path string) error {
-	if err := viper.WriteConfigAs(path); err != nil {
+	ext := filepath.Ext(path)
+	if ext == filepath.Base(path) {
+		ext = ""
+	}
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+	}
+	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("配置路径不是普通文件: %s", path)
+	}
+
+	// Keep the extension so Viper uses the same encoder as for the destination.
+	pending, err := os.CreateTemp(filepath.Dir(path), ".deepsentry-config-*"+ext)
+	if err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	defer os.Remove(pending.Name())
+	if err := pending.Close(); err != nil {
+		return err
+	}
+	if err := viper.WriteConfigAs(pending.Name()); err != nil {
+		return err
+	}
+	return os.Rename(pending.Name(), path)
 }

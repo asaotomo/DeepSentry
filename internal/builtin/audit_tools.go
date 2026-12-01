@@ -220,6 +220,20 @@ func ContainerInventory(rt Runtime) (string, error) {
 	if !found {
 		b.WriteString("未发现明显容器标记文件。\n")
 	}
+	if rt.IsWindows {
+		b.WriteString("\n未在 Windows 上枚举容器运行时。\n")
+		return b.String(), nil
+	}
+	if rt.Exec != nil {
+		out, err := rt.Exec.Run("docker ps --format '{{.ID}} {{.Image}} {{.Names}} {{.Status}}' 2>/dev/null | head -n 20; crictl ps 2>/dev/null | head -n 20; nerdctl ps 2>/dev/null | head -n 20")
+		b.WriteString("\n--- 容器进程 ---\n")
+		if err != nil || strings.TrimSpace(out) == "" {
+			b.WriteString("未枚举到容器。标记文件只说明当前环境像不像容器，不能写成已经发现容器。\n")
+		} else {
+			b.WriteString("下面是运行时列出的容器，不是标记文件推断。\n")
+			b.WriteString(truncate(out, 4000))
+		}
+	}
 	return b.String(), nil
 }
 

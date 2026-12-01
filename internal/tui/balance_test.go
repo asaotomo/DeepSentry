@@ -45,7 +45,7 @@ func TestBalancePulsePersistsStateAndNeverOverlaps(t *testing.T) {
 func TestBalanceFailuresKeepLastGoodValueAndBackOff(t *testing.T) {
 	balanceTestConfig(t)
 	now := time.Now()
-	p := balance.PlanForConfig(configuredBalanceAccount())
+	p := balance.PlanForConfig((&AgentModel{}).balanceAccount())
 	m := AgentModel{balance: balanceView{id: p.ID, generation: 1, inFlight: true, result: balance.Result{Status: balance.Ready, Entries: []balance.Entry{{Amount: 345.22, Unit: "CNY"}}, At: now.Add(-time.Minute)}}}
 	m.applyBalanceResult(balanceResultMsg{p.ID, 1, balance.Result{Status: balance.Unavailable, Message: "network failure", At: now}}, now)
 	if m.balance.next != now.Add(2*time.Minute) || !strings.Contains(m.balanceLabel(), "345.22 CNY · 待更新") || m.balance.result.At != now.Add(-time.Minute) {
@@ -97,7 +97,7 @@ func TestSwitchingAccountsCancelsAndDiscardsOldBalance(t *testing.T) {
 func TestBalanceManualRefreshAndShutdown(t *testing.T) {
 	balanceTestConfig(t)
 	now := time.Now()
-	p := balance.PlanForConfig(configuredBalanceAccount())
+	p := balance.PlanForConfig((&AgentModel{}).balanceAccount())
 	m := AgentModel{balance: balanceView{id: p.ID, lastAttempt: now, next: now.Add(time.Hour), result: balance.Result{Status: balance.Ready}}}
 	if m.refreshBalance(now.Add(time.Second), true) != nil {
 		t.Fatal("manual refresh has no rate guard")
@@ -124,7 +124,7 @@ func TestBalanceHeaderWidthsAndHistoryIsolation(t *testing.T) {
 	history := []analyzer.Message{{Role: "user", Content: "test"}}
 	ctrl := newSessionController(SessionConfig{History: &history})
 	m := NewAgentModel(ctrl, "deepseek / deepseek-flash", "local", 30, true, false, StartupInfo{})
-	p := balance.PlanForConfig(configuredBalanceAccount())
+	p := balance.PlanForConfig((&AgentModel{}).balanceAccount())
 	now := time.Now()
 	m.balance = balanceView{id: p.ID, next: now.Add(time.Hour), lastAttempt: now, result: balance.Result{Status: balance.Ready, Entries: []balance.Entry{{Amount: 1.16, Unit: "CNY"}}, At: now}}
 	for _, width := range []int{32, 80, 120, 168} {

@@ -70,6 +70,65 @@ func NewSubAgentRunner(parent *DeepAgent) *SubAgentRunner {
 	}
 }
 
+func subAgentModePrompt(spec subagent.Spec) string {
+	executionGuidance := "- Shell-first：优先使用目标机原生 Shell 直接排查；命令不适合或需结构化解析时再选内置工具\n"
+	if spec.ExecutionProfile == "network_device" {
+		executionGuidance = "- 网络设备 CLI-first：使用厂商 display/show 或 network_device_diagnose/network_device_baseline；设备 CLI 不是 Shell，禁止拼接管道、分号或文件系统命令\n"
+	}
+	delegate := "- 禁止委派子 Agent (task)\n"
+	if spec.CanDelegate {
+		delegate = "- 你可以委派其他专职子 Agent：使用 action=\"task\" 和 parallel_tasks。不能委派 ops-coordinator，变更角色不会在本波执行。\n"
+	}
+	return spec.SystemPrompt + "\n" + `
+【子 Agent 模式】
+` + executionGuidance + `- 主 Agent 负责跨分工汇总、最终决策和对用户交付；你只负责唯一分工，不能扩展目标或替其他角色下结论
+- 主机文件证据可用 read_file/grep/ls；网络设备优先设备专用工具和原生 CLI
+` + delegate + `- 已知核心线索会随上下文提供。不要重复无意义探测；需要复核时说明复核目的
+- 完成后 action="finish"，final_report 必须按以下顺序交接：任务状态、核心结论、关键证据、冲突/不确定项、建议主 Agent 下一步
+- 结论必须区分“已验证事实”和“推断”，证据注明命令、目标、路径、URL 或原始指标；没有证据来源的内容写成未取证
+`
+}
+
+func (r *SubAgentRunner) runCoordinatorDelegation(action AgentAction, sysCtx collector.SystemContext, batchMode bool) (string, error) {
+	prepared, deferred, msg := prepareCoordinatorDelegation(action)
+	if msg != "" {
+		return msg, nil
+	}
+	output := "本轮没有可执行的只读子任务。"
+	if len(prepared.ParallelTasks) > 0 {
+		if r.Parent == nil {
+			return "调度委派失败：主 Agent 未连接。", nil
+		}
+		state := r.State
+		if r.SharedState != nil {
+			state = r.SharedState
+		}
+		result, _, err := (&SubAgentMiddleware{Parent: r.Parent}).HandleAction(&StepContext{
+			SysCtx:           sysCtx,
+			State:            state,
+			BatchMode:        batchMode,
+			SubAgentMaxSteps: r.MaxStepsCap,
+			UI:               r.UI,
+			ConfirmFn:        r.ConfirmFn,
+			Stop:             r.Stop,
+			Executor:         r.Executor,
+		}, &prepared)
+		if err != nil {
+			return "", err
+		}
+		if result != nil && strings.TrimSpace(result.Output) != "" {
+			output = result.Output
+		}
+	}
+	if extra := formatDeferredCoordinatorTasks(deferred); extra != "" {
+		if output != "" {
+			output += "\n"
+		}
+		output += extra
+	}
+	return output, nil
+}
+
 // Run 在隔离上下文中运行子 Agent
 func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx collector.SystemContext, batchMode bool) (string, error) {
 	targetScope := ""
@@ -104,6 +163,9 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 			return "", fmt.Errorf("子 Agent checkpoint 缺少状态或历史")
 		}
 		r.State = restored.State
+		if r.SharedState != nil {
+			r.SharedState.MergeCoreClues(r.State.CoreCluesSnapshot())
+		}
 		subHistory = restored.History
 		startStep = restored.StepNum
 		results = append(results, checkpoint.Results...)
@@ -141,20 +203,9 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 		maxSteps = lease.limit
 	}
 	stopReason := "max_steps"
+	evidenceReviseUsed := false
 
-	executionGuidance := "- Shell-first：优先使用目标机原生 Shell 直接排查；命令不适合或需结构化解析时再选内置工具\n"
-	if spec.ExecutionProfile == "network_device" {
-		executionGuidance = "- 网络设备 CLI-first：使用厂商 display/show 或 network_device_diagnose/network_device_baseline；设备 CLI 不是 Shell，禁止拼接管道、分号或文件系统命令\n"
-	}
-	extraBase := spec.SystemPrompt + "\n" + `
-【子 Agent 模式】
-` + executionGuidance + `- 主 Agent 负责跨分工汇总、最终决策和对用户交付；你只负责唯一分工，不能扩展目标或替其他角色下结论
-- 主机文件证据可用 read_file/grep/ls；网络设备优先设备专用工具和原生 CLI
-- 禁止委派子 Agent (task)
-- 已知核心线索会随上下文提供。不要重复无意义探测；需要复核时说明复核目的
-- 完成后 action="finish"，final_report 必须按以下顺序交接：任务状态、核心结论、关键证据、冲突/不确定项、建议主 Agent 下一步
-- 结论必须区分“已验证事实”和“推断”，证据注明命令、目标、路径或原始指标
-`
+	extraBase := subAgentModePrompt(spec)
 
 	for step := startStep; ; step++ {
 		if lease != nil {
@@ -248,7 +299,23 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 			} else if action.Thought != "" {
 				report = action.Thought
 			}
-			r.observeCoreClues(report, "subagent/"+spec.Name)
+			if gap := evidenceReportGap(spec.Name, report); gap != "" && !evidenceReviseUsed && step+1 < maxSteps {
+				evidenceReviseUsed = true
+				subHistory = append(subHistory, analyzer.Message{Role: "assistant", Content: actionToJSON(action)})
+				subHistory = append(subHistory, analyzer.Message{
+					Role:      "user",
+					Content:   "交接未通过证据门禁：" + gap + "。请只根据已经执行的命令和工具结果重写 final_report。补上证据位置或命令输出，并写明不确定项；没有执行过的内容写成未取证。不要新增事实。",
+					Synthetic: true,
+				})
+				if err := r.saveCheckpoint(store, checkpoint, step+1, subHistory); err != nil {
+					return "", err
+				}
+				continue
+			} else if gap != "" {
+				report = "【证据门禁】" + gap + "。以下内容不能当作已验证事实。\n" + report
+			}
+			// Cross-agent discoveries come from executed tool results below.
+			// A model-written handoff is not an independent evidence source.
 			if checkpoint != nil {
 				checkpoint.Phase = "complete"
 				checkpoint.Report = report
@@ -304,9 +371,28 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 		}
 
 		if action.Type == ActionTask {
-			subHistory = append(subHistory, analyzer.Message{
-				Role: "user", Content: "子 Agent 不能委派 task，请直接执行。", Synthetic: true,
-			})
+			if !spec.CanDelegate {
+				subHistory = append(subHistory, analyzer.Message{
+					Role: "user", Content: "子 Agent 不能委派 task，请直接执行。", Synthetic: true,
+				})
+				if err := r.saveCheckpoint(store, checkpoint, step+1, subHistory); err != nil {
+					return "", err
+				}
+				continue
+			}
+			output, runErr := r.runCoordinatorDelegation(action, sysCtx, batchMode)
+			if runErr != nil {
+				return "", runErr
+			}
+			if err := recordActionEvidence(r.Reporter, auditAction, &ActionResult{Output: output}, nil, step+1, "ok", "coordinator", spec.Name, 0); err != nil {
+				return "", err
+			}
+			subHistory = append(subHistory, analyzer.Message{Role: "assistant", Content: actionToJSON(action)})
+			subHistory = append(subHistory, analyzer.Message{Role: "user", Content: output, Synthetic: true})
+			results = append(results, output)
+			if checkpoint != nil {
+				checkpoint.Results = append([]string(nil), results...)
+			}
 			if err := r.saveCheckpoint(store, checkpoint, step+1, subHistory); err != nil {
 				return "", err
 			}
@@ -428,7 +514,15 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 		}
 
 		out := security.RedactSensitiveText(result.Output)
-		r.observeCoreClues(out, "subagent/"+spec.Name+"/"+string(action.Type))
+		if action.Type == ActionToolBatch {
+			for _, item := range result.ToolResults {
+				if actionProducesCoreEvidence(AgentAction{Type: ActionTool, ToolName: item.Name}) {
+					r.observeCoreClues(item.Output, "subagent/"+spec.Name+"/tool/"+item.Name)
+				}
+			}
+		} else if actionProducesCoreEvidence(action) {
+			r.observeCoreClues(out, "subagent/"+spec.Name+"/"+string(action.Type))
+		}
 		if len(out) > 4000 {
 			out = safeUTF8BytePrefix(out, 4000) + "\n...(输出已截断)..."
 		}
@@ -468,6 +562,43 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 		return summary, &SubAgentIncompleteError{Reason: stopReason, Summary: summary}
 	}
 	return fmt.Sprintf("子 Agent [%s] 未完成，执行暂停（%s），部分结果:\n%s", spec.Name, stopReason, summary), nil
+}
+
+func evidenceReportGap(name, report string) string {
+	text := strings.TrimSpace(report)
+	if text == "" {
+		return "交接为空"
+	}
+	if strings.HasPrefix(text, "【证据门禁】") {
+		return "上一轮未补上可复核证据"
+	}
+	switch name {
+	case "research-analyst":
+		if strings.Contains(text, "未检索到") || strings.Contains(text, "https://") || strings.Contains(text, "http://") {
+			return ""
+		}
+		return "检索结果没有 URL，也没有写明未检索到"
+	case "ops-coordinator":
+		if strings.Contains(text, "已验证") && (strings.Contains(text, "不确定") || strings.Contains(text, "未取证")) {
+			return ""
+		}
+		return "调度汇总缺少已验证事实，或缺少不确定项/未取证"
+	case "code-assistant":
+		if (strings.Contains(text, "未执行") || strings.Contains(text, "测试")) && (strings.Contains(text, "证据") || strings.Contains(text, "/") || strings.Contains(text, "未取证")) {
+			return ""
+		}
+		return "代码交接缺少测试结果或未执行说明，以及改动路径"
+	default:
+		hasEvidence := strings.Contains(text, "证据") || strings.Contains(text, "未取证") || strings.Contains(text, "/") || strings.Contains(text, `\`)
+		hasGap := strings.Contains(text, "不确定") || strings.Contains(text, "缺口") || strings.Contains(text, "未取证")
+		if hasEvidence && hasGap {
+			return ""
+		}
+		if !hasEvidence {
+			return "交接没有证据位置、命令输出或未取证说明"
+		}
+		return "交接没有不确定项、缺口或未取证"
+	}
 }
 
 func (r *SubAgentRunner) observeCoreClues(text, source string) {
@@ -677,7 +808,7 @@ func firstExecutor(ex executor.Executor) executor.Executor {
 	if ex != nil {
 		return ex
 	}
-	return executor.Current
+	return executor.Active()
 }
 
 func isEmptyAction(action AgentAction) bool {

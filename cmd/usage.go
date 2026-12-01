@@ -8,6 +8,8 @@ DeepSentry — AI 安全应急 Agent
 
 用法:
   deepsentry [选项] [任务描述...]
+  deepsentry console [选项]                # 本地设备串口终端
+  deepsentry model <命令> [选项]             # 模型服务命令
 
 示例:
   deepsentry                                # 默认进入 TUI 面板
@@ -29,14 +31,17 @@ DeepSentry — AI 安全应急 Agent
   deepsentry --list-sessions
   deepsentry --list-sessions --json
   deepsentry --init                         # 重新运行配置向导
+  # 向导中选择「管理 1 台设备」→ console，保存后使用 deepsentry -c <配置文件> 连接
   deepsentry --chat-setup-cli -c config.yaml # SSH/CMD 终端连接向导
   deepsentry --inspect -c config.yaml        # 多设备巡检，输出 Word/Markdown
   deepsentry --chat-setup -c config.yaml    # 扫码连接飞书/QQ/微信/企微
   deepsentry --chat -c config.yaml          # 仅运行聊天控制服务
   deepsentry --chat-stop                    # 停止仍在运行的聊天服务
+  deepsentry console --list
+  deepsentry console --port /dev/ttyUSB0 --baud 115200
+  deepsentry model --help
 
   deepsentry --tui --pick-session              # TUI 选择恢复会话
-  # TUI 内输入 /tsecbench 可进入 TSecBench 跑分模式
   go run ./cmd/benchmark/ -c config.yaml --tui # Benchmark 可视化
 
 选项:
@@ -48,7 +53,7 @@ DeepSentry — AI 安全应急 Agent
   -plan             计划模式：必要时先追问，再生成 todo 计划并执行
   -competition      比赛模式：按 10 分钟限时、证据闭环和评分规范执行
   -subagent-max-steps int
-                    子 Agent 最大步数上限（覆盖 config.yaml 的 subagent_max_steps）
+                    子 Agent 起始步数预算（关闭自适应时为上限，覆盖 subagent_max_steps）
   -proxy string      HTTP/HTTPS 出站代理（LLM、HTTP、扫描、SSH/Telnet/FTP）
   -socks5 string     SOCKS5 出站代理（与 -proxy 互斥）
   -json             经典模式输出 JSONL 事件

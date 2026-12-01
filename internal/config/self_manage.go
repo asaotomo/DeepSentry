@@ -335,6 +335,10 @@ func commitManagedConfig(path string, doc *yaml.Node, existed bool, changed stri
 	if err != nil {
 		return "", err
 	}
+	return commitManagedConfigData(path, doc, existed, changed, data)
+}
+
+func commitManagedConfigData(path string, doc *yaml.Node, existed bool, changed string, data []byte) (string, error) {
 	old, readErr := os.ReadFile(path)
 	if existed && readErr != nil {
 		return "", readErr
@@ -344,6 +348,7 @@ func commitManagedConfig(path string, doc *yaml.Node, existed bool, changed stri
 	}
 	backup := "(新建配置，无旧文件)"
 	if existed {
+		var err error
 		backup, err = backupConfig(path)
 		if err != nil {
 			return "", err
@@ -351,10 +356,10 @@ func commitManagedConfig(path string, doc *yaml.Node, existed bool, changed stri
 	}
 	previous := GlobalConfig
 	previousPath := viper.ConfigFileUsed()
-	if err = writeManagedBytes(path, data); err != nil {
+	if err := writeManagedBytes(path, data); err != nil {
 		return "", err
 	}
-	if err = reloadManagedConfig(path); err != nil {
+	if err := reloadManagedConfig(path); err != nil {
 		var rollback error
 		if existed {
 			rollback = writeManagedBytes(path, old)

@@ -9,7 +9,7 @@ import (
 
 // Run 执行内置工具（Go 原生 BusyBox 实现，不依赖目标系统 nmap/ping 等 CLI）
 func Run(name string, args map[string]string, isWindows bool) (string, string, error) {
-	return RunWithExecutor(name, args, isWindows, executor.Current)
+	return RunWithExecutor(name, args, isWindows, executor.Active())
 }
 
 func RunWithExecutor(name string, args map[string]string, isWindows bool, ex executor.Executor) (string, string, error) {

@@ -41,10 +41,11 @@ func wordParts(s Spec) map[string]string {
 				for len(row) < columns {
 					row = append(row, "")
 				}
-				body.WriteString(`<w:tr>`)
+				body.WriteString(`<w:tr><w:trPr><w:cantSplit/>`)
 				if index == 0 {
-					body.WriteString(`<w:trPr><w:tblHeader/></w:trPr>`)
+					body.WriteString(`<w:tblHeader/>`)
 				}
+				body.WriteString(`</w:trPr>`)
 				for _, cell := range row {
 					body.WriteString(`<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/>`)
 					if index == 0 {

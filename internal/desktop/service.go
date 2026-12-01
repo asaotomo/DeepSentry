@@ -114,6 +114,7 @@ type Request struct {
 	MatchMode         string `json:"match_mode,omitempty"`
 	Limit             int    `json:"limit,omitempty"`
 	MaxNodes          int    `json:"max_nodes,omitempty"`
+	Norm1000          bool   `json:"-"`
 }
 type Backend interface {
 	Status(context.Context) (State, error)
@@ -135,19 +136,40 @@ type Observation struct {
 	At              time.Time           `json:"at"`
 	State           State               `json:"desktop"`
 	Query           *ElementQueryResult `json:"query,omitempty"`
+	CoordinateHint  string              `json:"coordinate_hint,omitempty"`
 }
 type Result struct {
-	OK                bool         `json:"ok"`
-	Category          string       `json:"category,omitempty"`
-	Error             string       `json:"error,omitempty"`
-	State             *State       `json:"desktop,omitempty"`
-	Observation       *Observation `json:"observation,omitempty"`
-	InputDispatched   bool         `json:"input_dispatched"`
-	InputMethod       string       `json:"input_method,omitempty"`
-	OutcomeVerified   bool         `json:"outcome_verified"`
-	DeliveryUncertain bool         `json:"delivery_uncertain"`
-	RetrySafe         bool         `json:"retry_safe"`
-	Stopped           bool         `json:"stopped"`
+	OK                  bool         `json:"ok"`
+	Category            string       `json:"category,omitempty"`
+	Error               string       `json:"error,omitempty"`
+	State               *State       `json:"desktop,omitempty"`
+	Observation         *Observation `json:"observation,omitempty"`
+	InputDispatched     bool         `json:"input_dispatched"`
+	InputMethod         string       `json:"input_method,omitempty"`
+	OutcomeVerified     bool         `json:"outcome_verified"`
+	DeliveryUncertain   bool         `json:"delivery_uncertain"`
+	RetrySafe           bool         `json:"retry_safe"`
+	Stopped             bool         `json:"stopped"`
+	Apps                []DesktopApp `json:"apps,omitempty"`
+	Aim                 *AimPoint    `json:"aim,omitempty"`
+	AccessNote          string       `json:"access_note,omitempty"`
+	Replayed            bool         `json:"replayed,omitempty"`
+	ObservationRequired bool         `json:"observation_required,omitempty"`
+}
+
+// DesktopApp is the frontmost application reported by a read-only apps call.
+// Background apps are not enumerated and cannot be targeted by element index.
+type DesktopApp struct {
+	ID    string `json:"id,omitempty"`
+	Name  string `json:"name"`
+	Front bool   `json:"front"`
+}
+
+// AimPoint is where a pointer action landed in the screenshot the model saw.
+type AimPoint struct {
+	X     int    `json:"x"`
+	Y     int    `json:"y"`
+	Space string `json:"space"`
 }
 type seenAction struct {
 	digest [32]byte
@@ -234,7 +256,7 @@ func (s *Service) SelfCheck(ctx context.Context) Result {
 }
 
 func ReadOnly(action string) bool {
-	return action == "status" || action == "observe" || action == "query" || action == "stop" || action == "release" || action == "wait"
+	return action == "status" || action == "apps" || action == "observe" || action == "query" || action == "stop" || action == "release" || action == "wait"
 }
 
 type callError struct {
@@ -495,12 +517,17 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 	if err := ctx.Err(); err != nil {
 		return failure("cancelled", err)
 	}
-	if action == "status" {
+	if action == "status" || action == "apps" {
 		state, err := s.backend.Status(ctx)
 		if err != nil {
 			return failure("unavailable", err)
 		}
-		return Result{OK: true, State: &state, Stopped: stopped, RetrySafe: true}
+		res := Result{OK: true, State: &state, Stopped: stopped, RetrySafe: true}
+		if action == "apps" {
+			res.Category = "apps"
+			res.Apps = foregroundApps(state)
+		}
+		return res
 	}
 	if s.owner != "" && s.now().After(s.leaseUntil) {
 		s.owner = ""
@@ -573,7 +600,16 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 		if previous.digest != digest {
 			return failure("id_conflict", fmt.Errorf("action_id already used with different arguments"))
 		}
-		return previous.result
+		res := previous.result
+		res.Replayed = true
+		if obs := res.Observation; obs != nil && (s.observation == nil || s.observation.ID != obs.ID || s.now().Sub(obs.At) > 60*time.Second) {
+			// The input receipt remains valid; its old screenshot is not a new
+			// observation and must not replace the model's more recent frame.
+			res.Observation = nil
+			res.Aim = nil
+			res.ObservationRequired = true
+		}
+		return res
 	}
 	if len(s.seen) >= 4096 {
 		s.pruneSeen()
@@ -601,6 +637,9 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 		s.observation = nil
 		return failure("desktop_changed", fmt.Errorf("foreground application, permissions or display geometry changed; observe again"))
 	}
+	if err = desktopInputAllowed(obs.State, req.Action); err != nil {
+		return failure("app_restricted", err)
+	}
 	if bindErr := bindElement(&req, obs); bindErr != nil {
 		return failure(bindErr.category, bindErr)
 	}
@@ -608,6 +647,10 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 		return failure("screenshot_required", fmt.Errorf("query provides element targets only; observe before coordinate, keyboard or scroll input"))
 	}
 	req.ExpectAppID, req.ExpectWindowID = obs.State.AppID, obs.State.WindowID
+	aim, aimErr := screenshotAim(req, *obs)
+	if aimErr != nil {
+		return failure("out_of_bounds", aimErr)
+	}
 	if err = mapCoordinates(&req, *obs); err != nil {
 		return failure("out_of_bounds", err)
 	}
@@ -655,6 +698,10 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 			res.InputMethod = "pointer"
 		}
 		res.RetrySafe = false
+		if aim != nil {
+			res.Aim = aim
+		}
+		res.AccessNote = desktopAccessNote(obs.State)
 		if !res.OK {
 			res.Category = "post_observation_failed"
 			res.Error += "; input already sent, do not replay"
@@ -751,7 +798,7 @@ func (s *Service) observe(ctx context.Context) Result {
 		return failure("artifact_failed", err)
 	}
 	hash := sha256.Sum256(raw)
-	obs := &Observation{ID: id, Path: path, SHA256: hex.EncodeToString(hash[:]), Width: cfg.Width, Height: cfg.Height, CoordinateSpace: "screenshot_pixels", At: s.now(), State: after}
+	obs := &Observation{ID: id, Path: path, SHA256: hex.EncodeToString(hash[:]), Width: cfg.Width, Height: cfg.Height, CoordinateSpace: "screenshot_pixels", CoordinateHint: coordinateHint(cfg.Width, cfg.Height), At: s.now(), State: after}
 	s.attachElements(ctx, obs)
 	// Tree collection can be slow or switch windows. Do not bind new-window
 	// elements to a screenshot of the old window.
@@ -768,6 +815,13 @@ func (s *Service) observe(ctx context.Context) Result {
 }
 func parseRequest(args map[string]string) (Request, error) {
 	r := Request{Action: strings.ToLower(strings.TrimSpace(args["action"])), Button: args["button"], Text: args["text"], Key: args["key"]}
+	switch strings.ToLower(strings.TrimSpace(args["coord"])) {
+	case "", "pixels", "pixel", "screenshot":
+	case "norm1000", "normalized":
+		r.Norm1000 = true
+	default:
+		return r, fmt.Errorf("coord must be pixels or norm1000")
+	}
 	if r.Button == "" {
 		r.Button = "left"
 	}
@@ -878,10 +932,78 @@ func validateKey(key string) error {
 	}
 	return fmt.Errorf("unsupported key; use CTRL/ALT/SHIFT/META + A-Z, 0-9 or ENTER/TAB/ESCAPE/SPACE/BACKSPACE/DELETE/UP/DOWN/LEFT/RIGHT/HOME/END/PAGEUP/PAGEDOWN")
 }
+func coordinateHint(width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("pixels 0..%d x 0..%d, or coord=norm1000 with x,y in 0..1000", width-1, height-1)
+}
+
+func denormalize1000(value, size int) (int, error) {
+	if size <= 0 {
+		return 0, fmt.Errorf("screenshot size unavailable")
+	}
+	if value < 0 || value > 1000 {
+		return 0, fmt.Errorf("norm1000 coordinate must be 0..1000")
+	}
+	if size == 1 {
+		return 0, nil
+	}
+	return value * (size - 1) / 1000, nil
+}
+
+func screenshotAim(r Request, o Observation) (*AimPoint, error) {
+	point := r.Action == "click" || r.Action == "double_click" || r.Action == "move" || r.Action == "drag" || (r.Action == "scroll" && r.HasPoint)
+	if !point {
+		return nil, nil
+	}
+	x, y := r.X, r.Y
+	var err error
+	if r.Norm1000 {
+		if x, err = denormalize1000(r.X, o.Width); err != nil {
+			return nil, err
+		}
+		if y, err = denormalize1000(r.Y, o.Height); err != nil {
+			return nil, err
+		}
+	}
+	return &AimPoint{X: x, Y: y, Space: "screenshot_pixels"}, nil
+}
+
+func foregroundApps(state State) []DesktopApp {
+	foreground := strings.TrimSpace(state.Foreground)
+	if foreground == "" {
+		return []DesktopApp{}
+	}
+	id, name, ok := strings.Cut(foreground, ":")
+	if !ok || strings.TrimSpace(name) == "" {
+		return []DesktopApp{{Name: foreground, Front: true}}
+	}
+	return []DesktopApp{{ID: strings.TrimSpace(id), Name: strings.TrimSpace(name), Front: true}}
+}
+
 func mapCoordinates(r *Request, o Observation) error {
 	point := r.Action == "click" || r.Action == "double_click" || r.Action == "move" || r.Action == "drag" || r.Action == "click_element" || r.Action == "press_element" || (r.Action == "scroll" && r.HasPoint)
 	if !point {
 		return nil
+	}
+	if r.Norm1000 && r.Action != "click_element" && r.Action != "press_element" {
+		var err error
+		if r.X, err = denormalize1000(r.X, o.Width); err != nil {
+			return err
+		}
+		if r.Y, err = denormalize1000(r.Y, o.Height); err != nil {
+			return err
+		}
+		if r.Action == "drag" {
+			if r.ToX, err = denormalize1000(r.ToX, o.Width); err != nil {
+				return err
+			}
+			if r.ToY, err = denormalize1000(r.ToY, o.Height); err != nil {
+				return err
+			}
+		}
+		r.Norm1000 = false
 	}
 	convert := func(x, y int) (int, int, error) {
 		if x < 0 || y < 0 || x >= o.Width || y >= o.Height {

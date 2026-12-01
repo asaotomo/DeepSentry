@@ -2,6 +2,7 @@ package harness
 
 import (
 	"ai-edr/internal/analyzer"
+	"ai-edr/internal/modelservice"
 	"ai-edr/internal/ui"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ type EventKind string
 
 const (
 	EventInfo           EventKind = "info"
+	EventPrivacy        EventKind = "privacy"
 	EventStepStart      EventKind = "step_start"
 	EventThinking       EventKind = "thinking"
 	EventThought        EventKind = "thought"
@@ -42,29 +44,39 @@ const (
 
 // UIEvent 单条 UI 事件
 type UIEvent struct {
-	Kind               EventKind
-	Step               int
-	MaxSteps           int
-	Message            string
-	Detail             string
-	Action             *AgentAction
-	TargetName         string
-	TargetProtocol     string
-	TargetHost         string
-	Status             string
-	PromptTokens       int
-	CompletionTokens   int
-	TotalTokens        int
-	CacheReadTokens    int
-	CacheWriteTokens   int
-	ReasoningTokens    int
-	CacheUsageReported bool
-	ContextUsage       *analyzer.ContextUsage `json:",omitempty"`
+	Kind                EventKind
+	Step                int
+	MaxSteps            int
+	Message             string
+	Detail              string
+	Action              *AgentAction
+	TargetName          string
+	TargetProtocol      string
+	TargetHost          string
+	Status              string
+	PromptTokens        int
+	CompletionTokens    int
+	TotalTokens         int
+	CacheReadTokens     int
+	CacheWriteTokens    int
+	ReasoningTokens     int
+	CacheUsageReported  bool
+	ContextUsage        *analyzer.ContextUsage               `json:",omitempty"`
+	LocalPrivacyDetails []modelservice.LocalRedactionMapping `json:"-"`
 }
 
 // UISink Agent 循环输出接口（stdout / TUI 共用）
 type UISink interface {
 	Emit(e UIEvent)
+}
+
+// Only the local full-screen terminal provides this display surface.
+type localFinalSink interface {
+	EmitLocalFinal(UIEvent, string)
+}
+
+type localPrivacySink interface {
+	EmitLocalPrivacy(UIEvent, []modelservice.LocalRedactionMapping)
 }
 
 // ANSI 样式（经典 CLI）
@@ -349,6 +361,8 @@ func stdoutExecutionTargetLabel(action AgentAction) string {
 	host := strings.TrimSpace(action.TargetHost)
 	name := strings.TrimSpace(action.TargetName)
 	switch proto {
+	case "console":
+		return stdoutJoinTarget("串口设备Console", name, host)
 	case "ssh":
 		return stdoutJoinTarget("远端SSH", name, host)
 	case "telnet":

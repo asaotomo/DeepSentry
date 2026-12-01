@@ -136,14 +136,21 @@ if [[ -f "$STAGING/computer-use-helper" ]]; then
 fi
 cp README.md "$OUTPUT_DIR/README.md"
 cp CHANGELOG.md "$OUTPUT_DIR/CHANGELOG.md"
+cp VERSION "$OUTPUT_DIR/VERSION"
 cp docs/Computer-Use.md "$OUTPUT_DIR/Computer-Use.md"
 cp config.example.yaml "$OUTPUT_DIR/config.example.yaml"
 cp hawkeye-mcp-server.mjs "$OUTPUT_DIR/hawkeye-mcp-server.mjs"
 mkdir -p "$OUTPUT_DIR/docs"
 # Public guides are explicit: local research notes and evidence are never copied.
-for guide in "Computer-Use.md" "操作手册.md" "HawkEye-MCP-深度适配.md" "FofaMap-MCP-适配.md" "聊天机器人接入.md" "终端接入与每日巡检.md" "DeepSeek-适配.md" "DeepSeek-Search.md" "文档能力-2.0.6.md" "Remote-Connections.md" "Verification-2.0.6.md"; do
+for guide in "Computer-Use.md" "操作手册.md" "HawkEye-MCP-深度适配.md" "FofaMap-MCP-适配.md" "聊天机器人接入.md" "终端接入与每日巡检.md" "DeepSeek-适配.md" "DeepSeek-Search.md" "文档能力-2.0.6.md" "Remote-Connections.md" "Verification-2.0.6.md" "Operator-2.0.7.md" "Verification-2.0.7.md" "Cases-2.0.7.md"; do
   cp "docs/$guide" "$OUTPUT_DIR/docs/$guide"
   release_artifacts+=("docs/$guide")
+done
+# Public demonstrations contain only synthetic inputs and aggregate results.
+mkdir -p "$OUTPUT_DIR/docs/examples/2.0.7"
+for example in results.json report-excerpt.txt; do
+  cp "docs/examples/2.0.7/$example" "$OUTPUT_DIR/docs/examples/2.0.7/$example"
+  release_artifacts+=("docs/examples/2.0.7/$example")
 done
 # Binary distributions retain the pinned crypto dependency's BSD notice.
 mkdir -p "$OUTPUT_DIR/docs/ssh-crypto"
@@ -152,10 +159,10 @@ for notice in LICENSE DEEPSENTRY.md DEEPSENTRY-PATCH.json; do
   release_artifacts+=("docs/ssh-crypto/$notice")
 done
 mkdir -p "$OUTPUT_DIR/assets"
-cp assets/DeepSentry-v2.0.6-poster.png "$OUTPUT_DIR/assets/DeepSentry-v2.0.6-poster.png"
+cp assets/DeepSentry-v2.0.7-poster.png "$OUTPUT_DIR/assets/DeepSentry-v2.0.7-poster.png"
 cp LICENSE "$OUTPUT_DIR/LICENSE"
 cp SECURITY.md "$OUTPUT_DIR/SECURITY.md"
-release_artifacts+=("README.md" "CHANGELOG.md" "LICENSE" "SECURITY.md" "Computer-Use.md" "config.example.yaml" "hawkeye-mcp-server.mjs" "assets/DeepSentry-v2.0.6-poster.png")
+release_artifacts+=("README.md" "CHANGELOG.md" "VERSION" "LICENSE" "SECURITY.md" "Computer-Use.md" "config.example.yaml" "hawkeye-mcp-server.mjs" "assets/DeepSentry-v2.0.7-poster.png")
 # Bundled playbooks must travel with standalone binaries. Keep them in a
 # build-owned directory so project/user Skill roots are never overwritten.
 bundled_dir="$OUTPUT_DIR/bundled-skills"
@@ -177,11 +184,14 @@ done < <(find "$bundled_dir" -type f -print0 | sort -z)
 ) > "$OUTPUT_DIR/SHA256SUMS"
 
 # Include deployment requirements and matching hashes in the archive itself.
-cp docs/Computer-Use.md "$OUTPUT_DIR/Computer-Use.md"
 release_zip="$OUTPUT_DIR/${APP_NAME}-v${APP_VERSION}-all-platforms.zip"
 # The macOS system zip omits UTF-8 filename flags. Use the Go standard library
 # so Chinese guides keep their names in Windows/Python and other extractors.
 go run ./cmd/releasepack --root "$OUTPUT_DIR" --out "$(basename "$release_zip")"
+(
+  cd "$OUTPUT_DIR"
+  shasum -a 256 "$(basename "$release_zip")"
+) > "$release_zip.sha256"
 
 echo "------------------------------------------"
 echo "✅ 编译完成"

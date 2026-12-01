@@ -63,7 +63,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "executor: %v\n", err)
 		os.Exit(2)
 	}
-	defer executor.Current.Close()
+	defer executor.Active().Close()
 	ensureFleetTarget()
 
 	env, cleanup, err := prepareFixtures()
@@ -137,7 +137,7 @@ func prepareFixtures() (envFixture, func(), error) {
 	}
 	env := envFixture{LocalDir: localDir, RemoteDir: fmt.Sprintf("/tmp/dst_smoke_%d", time.Now().UnixNano())}
 	cleanup := func() {
-		_, _ = executor.Current.Run("rm -rf " + shellQuote(env.RemoteDir))
+		_, _ = executor.Active().Run("rm -rf " + shellQuote(env.RemoteDir))
 		_ = os.RemoveAll(localDir)
 	}
 
@@ -159,7 +159,7 @@ func prepareFixtures() (envFixture, func(), error) {
 	env.OraclePort = startOracleMock()
 	env.OpenPort = startBannerServer("TOOLSMOKE_TCP\r\n")
 
-	if _, err := executor.Current.Run("mkdir -p " + shellQuote(env.RemoteDir)); err != nil {
+	if _, err := executor.Active().Run("mkdir -p " + shellQuote(env.RemoteDir)); err != nil {
 		cleanup()
 		return envFixture{}, nil, err
 	}
@@ -171,7 +171,7 @@ func prepareFixtures() (envFixture, func(), error) {
 		cleanup()
 		return envFixture{}, nil, err
 	}
-	if _, err := executor.Current.Run(remoteFixtureScript(env.RemoteDir)); err != nil {
+	if _, err := executor.Active().Run(remoteFixtureScript(env.RemoteDir)); err != nil {
 		cleanup()
 		return envFixture{}, nil, err
 	}
@@ -210,7 +210,7 @@ func uploadFixtures(env envFixture) error {
 	for _, name := range []string{"upload.txt", "sample.csv", "sample.log.gz", "sample.db", "sample.pcap"} {
 		local := filepath.Join(env.LocalDir, name)
 		remote := env.RemoteDir + "/" + name
-		if _, err := executor.Current.Run("upload " + shellQuote(local) + " " + shellQuote(remote)); err != nil {
+		if _, err := executor.Active().Run("upload " + shellQuote(local) + " " + shellQuote(remote)); err != nil {
 			return err
 		}
 	}

@@ -32,19 +32,16 @@ func balancePulseCmd(delay time.Duration) tea.Cmd {
 	return tea.Tick(delay, func(t time.Time) tea.Msg { return balancePulseMsg(t) })
 }
 
-func configuredBalanceAccount() config.Config {
-	c := config.GlobalConfig
-	models := c.EffectiveModels()
-	if len(models) > 0 {
-		c = c.ConfigForModel(models[0])
-	}
-	return c
+func (m *AgentModel) balanceAccount() config.Config {
+	cfg := m.operatorConfig()
+	cfg = cfg.ConfigForModel(cfg.EffectiveModels()[0])
+	return cfg
 }
 
 // Only the UI goroutine owns this state; the query command captures an immutable
 // plan and sends back data without credentials. No balance enters chat history.
 func (m *AgentModel) refreshBalance(now time.Time, force bool) tea.Cmd {
-	p := balance.PlanForConfig(configuredBalanceAccount())
+	p := balance.PlanForConfig(m.balanceAccount())
 	if p.ID != m.balance.id {
 		if m.balance.cancel != nil {
 			m.balance.cancel()
@@ -81,7 +78,7 @@ func (m *AgentModel) applyBalanceResult(msg balanceResultMsg, now time.Time) tea
 	if msg.id != m.balance.id || msg.generation != m.balance.generation {
 		return nil
 	}
-	p := balance.PlanForConfig(configuredBalanceAccount())
+	p := balance.PlanForConfig(m.balanceAccount())
 	if p.ID != msg.id {
 		return m.refreshBalance(now, false)
 	}
@@ -172,4 +169,24 @@ func (m AgentModel) balanceDetails() string {
 		text += "\n正在后台刷新"
 	}
 	return text + "\n来自当前配置主模型账户的余额接口；/balance refresh 手动刷新，不调用模型。"
+}
+
+func (m *AgentModel) balanceSettingsText() string {
+	cfg := m.balanceAccount()
+	plan := balance.PlanForConfig(cfg)
+	seconds := plan.Interval / time.Second
+	if cfg.BalanceQuery.Enabled != nil && !*cfg.BalanceQuery.Enabled {
+		return fmt.Sprintf("余额显示 · 已关闭 · 重新开启后每 %d 秒刷新", seconds)
+	}
+	status := fmt.Sprintf("余额显示 · 已开启 · 每 %d 秒刷新", seconds)
+	if plan.Status == balance.Hidden {
+		return status + "\n当前使用本地模型，余额查询已跳过。"
+	}
+	if plan.Status == balance.Unsupported {
+		return status + "\n" + plan.Message
+	}
+	if m.balance.id != plan.ID {
+		return status
+	}
+	return status + "\n" + m.balanceDetails()
 }

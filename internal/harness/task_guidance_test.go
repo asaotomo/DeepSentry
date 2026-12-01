@@ -70,13 +70,20 @@ func TestTaskGuidanceKeepsCompatibilityProtocolAndNativeBoundaries(t *testing.T)
 }
 
 func TestSelfConfigurationGuidanceIsScopedAndReadOnlyPreview(t *testing.T) {
-	for _, task := range []string{"给你配置SSH，只改端口", "修改你自己的模型和代理"} {
-		g := taskExecutionGuidance([]analyzer.Message{{Role: "user", Content: task}})
-		for _, rule := range []string{"model_id=primary", "probe_ssh", "probe_proxy", "不传", "不切换", "config_manage"} {
-			if !strings.Contains(g, rule) {
-				t.Fatalf("missing %s", rule)
-			}
+	ssh := taskExecutionGuidance([]analyzer.Message{{Role: "user", Content: "给你配置SSH，只改端口"}})
+	for _, rule := range []string{"probe_ssh", "set_ssh", "不传", "不切换", "config_manage"} {
+		if !strings.Contains(ssh, rule) {
+			t.Fatalf("ssh guidance missing %s", rule)
 		}
+	}
+	model := taskExecutionGuidance([]analyzer.Message{{Role: "user", Content: "修改你自己的模型和代理"}})
+	for _, rule := range []string{"settings_apply", "probe_proxy", "config_manage", "API Key"} {
+		if !strings.Contains(model, rule) {
+			t.Fatalf("model guidance missing %s", rule)
+		}
+	}
+	if strings.Contains(model, "model_id=primary") {
+		t.Fatal("ordinary conversation was told to rewrite the primary model")
 	}
 	if strings.Contains(taskExecutionGuidance([]analyzer.Message{{Role: "user", Content: "排查服务器日志"}}), selfConfigurationGuidance) {
 		t.Fatal("unrelated task gained config playbook")

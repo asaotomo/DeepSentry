@@ -1,0 +1,102 @@
+package operatorcli
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"ai-edr/internal/config"
+	"ai-edr/internal/modelservice"
+)
+
+// loadPrimaryCatalog queries the already selected model's service. It also
+// serves capability verification for a primary model lacking authoritative
+// vision metadata.
+func loadPrimaryCatalog(ctx context.Context, primary config.Config) ([]modelservice.Model, error) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	return primary.ListModelCatalog(ctx)
+}
+
+type CatalogReport struct {
+	Summary string
+	Details string
+}
+
+// PrimaryCatalog returns the catalog and a profile copy with matching live metadata.
+func PrimaryCatalog(ctx context.Context, cfg config.Config) (CatalogReport, config.Config, error) {
+	primary := cfg.ConfigForModel(cfg.EffectiveModels()[0])
+	models, err := loadPrimaryCatalog(ctx, primary)
+	if err != nil {
+		return CatalogReport{}, cfg, fmt.Errorf("无法读取主模型账号的目录 · %w", err)
+	}
+	current, found := modelservice.FindCatalogModel(models, primary.ModelName)
+	if !found && primary.Provider == string(config.ProviderOllama) && strings.LastIndex(primary.ModelName, ":") <= strings.LastIndex(primary.ModelName, "/") {
+		current, found = modelservice.FindCatalogModel(models, primary.ModelName+":latest")
+	}
+	if found {
+		current = primary.DescribeCatalogModel(ctx, current)
+	}
+	if primary.Provider == string(config.ProviderOllama) {
+		// /api/show can return a configured value for an unloaded model. The
+		// runtime lookup uses the actual window of the running instance.
+		observed := cfg
+		if info, err := config.ApplyLocalRuntimeContext(ctx, &observed); err == nil {
+			current.ConfiguredContext = info.ContextWindowTokens
+			cfg = observed
+		}
+	} else {
+		cfg.ApplyPrimaryCatalogModel(current)
+	}
+	return formatPrimaryCatalog(primary, models, current, found), cfg, nil
+}
+
+func primaryCatalogText(ctx context.Context, primary config.Config, modelID string) (string, error) {
+	if modelID == "" {
+		report, _, err := PrimaryCatalog(ctx, primary)
+		return report.Details, err
+	}
+	models, err := loadPrimaryCatalog(ctx, primary)
+	if err != nil {
+		return "", fmt.Errorf("无法读取主模型账号的目录 · %w", err)
+	}
+	model, found := modelservice.FindCatalogModel(models, modelID)
+	if !found {
+		return "", fmt.Errorf("%s 的实时目录中没有型号 %q", primary.Provider, modelID)
+	}
+	model = primary.DescribeCatalogModel(ctx, model)
+	return fmt.Sprintf("模型实时能力 · %s / %s\n%s", primary.Provider, modelID, modelservice.CatalogSummary(model)), nil
+}
+
+func formatPrimaryCatalog(primary config.Config, models []modelservice.Model, current modelservice.Model, known bool) CatalogReport {
+	summary := fmt.Sprintf("主模型实时目录 · %s / %s · %d 个模型", primary.Provider, primary.ModelName, len(models))
+	if known {
+		summary += "\n当前 · " + modelservice.CatalogSummary(current)
+	}
+	var out strings.Builder
+	out.WriteString(summary)
+	for _, model := range models {
+		if !known || model.ID != current.ID {
+			fmt.Fprintf(&out, "\n%s", modelservice.CatalogSummary(model))
+		}
+	}
+	return CatalogReport{Summary: summary, Details: out.String()}
+}
+
+func confirmPrimaryVision(ctx context.Context, primary config.Config) config.Config {
+	switch primary.EffectiveModelCapabilities().VisionSource {
+	case "config", "local-runtime", "live-catalog", "model-catalog":
+		return primary
+	}
+	models, err := loadPrimaryCatalog(ctx, primary)
+	if err == nil {
+		if model, found := modelservice.FindCatalogModel(models, primary.ModelName); found {
+			model = primary.DescribeCatalogModel(ctx, model)
+			if mode := modelservice.CatalogVisionMode(model); mode != "auto" {
+				primary.VisionMode = mode
+			}
+		}
+	}
+	return primary
+}

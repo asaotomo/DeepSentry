@@ -52,3 +52,7 @@ Thumbs.db
 /docs/Token-优化验收-2.0.6.md
 /docs/自身配置优化验收-20261014.md
 /docs/远程连接与代理兼容验收-20261014.md
+
+# Runtime captures from package-local tests
+**/reports/
+**/.deepsentry/

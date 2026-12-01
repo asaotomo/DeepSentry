@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"ai-edr/internal/config"
 	"ai-edr/internal/executor"
 	"ai-edr/internal/mcp"
 	"ai-edr/internal/tools"
@@ -22,6 +23,10 @@ func classifyBatchExecution(ctx *StepContext, call ToolCallAction) batchExecutio
 	call.Args = maps.Clone(call.Args)
 	risk, _ := classifyToolRisk(AgentAction{Type: ActionTool, ToolName: call.Name, ToolArgs: call.Args})
 	if tool, known := tools.Get(call.Name); known {
+		policy := tools.PolicyForCall(call.Name, call.Args)
+		if !policy.ReadOnly || !policy.Idempotent {
+			return batchExecutionClass{}
+		}
 		// Approval risk remains medium. Only GET/HEAD evidence reads may
 		// overlap; identical URLs keep model order. This is not authorization.
 		if (call.Name == "http_fetch" || call.Name == "http_probe") && risk != tools.RiskHigh {
@@ -48,20 +53,12 @@ func classifyBatchExecution(ctx *StepContext, call ToolCallAction) batchExecutio
 		if risk != tools.RiskLow {
 			return batchExecutionClass{}
 		}
-		if call.Name == "browser_browse" {
-			switch call.Args["action"] {
-			case "status", "list", "snapshot", "screenshot":
-				return batchExecutionClass{parallel: true, key: "browser:" + call.Args["session_id"]}
-			default:
-				return batchExecutionClass{}
-			}
-		}
-		if call.Name == "computer_use" {
-			return batchExecutionClass{parallel: true, key: "desktop"}
+		if policy.Resource != "" {
+			return batchExecutionClass{parallel: true, key: policy.Resource}
 		}
 		ex := ctx.Executor
 		if ex == nil {
-			ex = executor.Current
+			ex = executor.Active()
 		}
 		if tool.Perspective == tools.PerspectiveTarget && ex != nil && ex.IsRemote() {
 			return batchExecutionClass{parallel: true, key: "target-session"}
@@ -87,6 +84,10 @@ func scheduleToolBatch(ctx context.Context, classes []batchExecutionClass, run f
 	tails := map[string]<-chan struct{}{}
 	var wg sync.WaitGroup
 	for i, class := range classes {
+		if config.HasConnectionReload() {
+			canceled(i, fmt.Errorf("连接设置正在热切换，本批次剩余操作尚未执行；请在新连接验证后继续"))
+			continue
+		}
 		if !class.parallel {
 			wg.Wait()
 			if err := ctx.Err(); err != nil {

@@ -313,3 +313,36 @@ func TestManagedSFTPModeAndFleetPreserveProtocol(t *testing.T) {
 		t.Fatal("SFTP promoted as shell SSH")
 	}
 }
+
+func TestAgentConversationCannotWriteCoreSettings(t *testing.T) {
+	for _, args := range []map[string]string{
+		{"action": "set", "key": "api_key", "value": "sk-test"},
+		{"action": "set", "key": "model_name", "value": "other"},
+		{"action": "patch", "model_id": "primary", "changes": `{"model_name":"other","context_window_tokens":8192}`},
+		{"action": "patch", "changes": `{"deepseek_tools.api_key":"sk-test","balance_query.enabled":false}`},
+		{"action": "replace_yaml", "content": "provider: other\n"},
+	} {
+		err := AgentCoreConfigDenial(args)
+		if err == nil || !strings.Contains(err.Error(), "/settings") {
+			t.Fatalf("core write was allowed: %#v (%v)", args, err)
+		}
+	}
+	modelErr := AgentCoreConfigDenial(map[string]string{"action": "set", "key": "model_name", "value": "gpt-4o"})
+	if modelErr == nil || !strings.Contains(modelErr.Error(), "/settings 把 model_name 改为 gpt-4o") {
+		t.Fatalf("denial missing copyable command: %v", modelErr)
+	}
+	keyErr := AgentCoreConfigDenial(map[string]string{"action": "set", "key": "api_key", "value": "sk-live-secret"})
+	if keyErr == nil || !strings.Contains(keyErr.Error(), "/settings 修改 api_key") || strings.Contains(keyErr.Error(), "sk-live-secret") {
+		t.Fatalf("denial echoed a secret: %v", keyErr)
+	}
+	for _, args := range []map[string]string{
+		{"action": "status"},
+		{"action": "set", "key": "max_steps", "value": "12"},
+		{"action": "add_target", "host": "192.0.2.8", "user": "ops"},
+		{"action": "set_ssh", "port": "2222"},
+	} {
+		if err := AgentCoreConfigDenial(args); err != nil {
+			t.Fatalf("operational config was blocked: %#v (%v)", args, err)
+		}
+	}
+}

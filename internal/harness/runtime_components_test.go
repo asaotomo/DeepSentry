@@ -302,6 +302,10 @@ func TestMemoryTodoAndBuilderOptions(t *testing.T) {
 	if err != nil || !handled || !strings.Contains(remember.Output, "已保存") {
 		t.Fatalf("remember=%#v handled=%v err=%v", remember, handled, err)
 	}
+	blocked, handled, err := memoryMW.HandleAction(ctx, &AgentAction{Type: ActionRemember, MemoryKey: "deepsentry-file-serve", MemoryValue: "password=temporary-desk"})
+	if err != nil || !handled || !strings.Contains(blocked.Output, "未写入记忆") || store.Count() != 1 {
+		t.Fatalf("credential remember=%#v handled=%v err=%v count=%d", blocked, handled, err, store.Count())
+	}
 	badScope, handled, err := memoryMW.HandleAction(ctx, &AgentAction{Type: ActionRemember, MemoryKey: "mistake", MemoryValue: "value", MemoryScope: "globla"})
 	if err != nil || !handled || !strings.Contains(badScope.Output, "只能是") || store.Count() != 1 {
 		t.Fatalf("invalid memory scope was accepted: result=%#v handled=%v err=%v count=%d", badScope, handled, err, store.Count())

@@ -53,16 +53,17 @@ func lightTerminalPalette() terminalPalette {
 }
 
 var (
-	colorBg      = lipgloss.Color("#1a1b26")
-	colorSurface = lipgloss.Color("#24283b")
-	colorBorder  = lipgloss.Color("#414868")
-	colorAccent  = lipgloss.Color("#7aa2f7")
-	colorGreen   = lipgloss.Color("#9ece6a")
-	colorYellow  = lipgloss.Color("#e0af68")
-	colorRed     = lipgloss.Color("#f7768e")
-	colorMuted   = lipgloss.Color("#8b93b5")
-	colorText    = lipgloss.Color("#c0caf5")
-	colorThought = lipgloss.Color("#a9b1d0")
+	selectedTerminalTheme = "auto"
+	colorBg               = lipgloss.Color("#1a1b26")
+	colorSurface          = lipgloss.Color("#24283b")
+	colorBorder           = lipgloss.Color("#414868")
+	colorAccent           = lipgloss.Color("#7aa2f7")
+	colorGreen            = lipgloss.Color("#9ece6a")
+	colorYellow           = lipgloss.Color("#e0af68")
+	colorRed              = lipgloss.Color("#f7768e")
+	colorMuted            = lipgloss.Color("#8b93b5")
+	colorText             = lipgloss.Color("#c0caf5")
+	colorThought          = lipgloss.Color("#a9b1d0")
 
 	styleApp                lipgloss.Style
 	styleHeader             lipgloss.Style
@@ -125,6 +126,7 @@ func ConfigureTerminalPreferences(requested ...string) string {
 	if !ok {
 		theme = "auto"
 	}
+	selectedTerminalTheme = theme
 	resolved := theme
 	if theme == "auto" {
 		resolved = "dark"
@@ -132,6 +134,7 @@ func ConfigureTerminalPreferences(requested ...string) string {
 			resolved = "light"
 		}
 	}
+	ui.SetResolvedTerminalTheme(resolved)
 
 	if !ui.ColorEnabled() {
 		applyNoColorStyles()

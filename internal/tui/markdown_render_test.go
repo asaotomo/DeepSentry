@@ -148,7 +148,7 @@ func TestRenderMarkdownAskRendersRichQuestionInsideViewport(t *testing.T) {
 			t.Fatalf("ask prompt still contains markdown marker %q:\n%s", bad, plain)
 		}
 	}
-	for _, want := range []string{"需要用户补充", "当前战况", "a-05", "available", "1. 启动"} {
+	for _, want := range []string{"需要用户补充", "当前战况", "a-05", "available", "1.  启动"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("ask prompt missing %q:\n%s", want, plain)
 		}
@@ -258,5 +258,57 @@ func TestWrapDisplayDoesNotSplitEmojiPresentationSequence(t *testing.T) {
 		if got := displayWidth(line); got > 8 {
 			t.Fatalf("wrapped line width=%d: %q", got, line)
 		}
+	}
+}
+
+func TestKeycapReplyListsUseStableMarkersAndHangingIndent(t *testing.T) {
+	t.Setenv("DEEPSENTRY_FANCY", "1")
+	t.Setenv("TERM", "xterm-256color")
+	const body = "收到顺序如下：\n\n1️⃣密码 → `sample-value-01`\n2⃣「刚才那个密码更正一下」 → `sample-value-02`\n🔟手机号 → `13800138000`\n\n倒序输出：\n\n3️⃣`sample-value-03`\n2️⃣**sample-value-02**\n1️⃣`sample-value-01`"
+	for _, width := range []int{24, 40, 60, 80, 135} {
+		rendered := renderOperatorReply(body, "模型回复", "[23:43:21]", width)
+		plain := stripANSIForTest(rendered)
+		for _, marker := range []string{"1️⃣", "2⃣", "🔟", "3️⃣"} {
+			if strings.Contains(plain, marker) {
+				t.Fatalf("unstable keycap list marker %q remains at width %d", marker, width)
+			}
+		}
+		for _, want := range []string{"1.  ", "2.  ", "3.  ", "10.  "} {
+			if !strings.Contains(plain, want) {
+				t.Fatalf("missing readable numbered gutter %q at width %d", want, width)
+			}
+		}
+		for _, line := range strings.Split(rendered, "\n") {
+			if displayWidth(line) > width {
+				t.Fatalf("reply overflow at width %d: %q", width, line)
+			}
+		}
+	}
+	wrapped := strings.Split(stripANSIForTest(renderMarkdownListItem("10.", "这是一条需要在窄窗口内分行显示的说明", 16)), "\n")
+	if len(wrapped) < 2 || !strings.HasPrefix(wrapped[1], "     ") {
+		t.Fatalf("continuation is not aligned with numbered body: %q", wrapped)
+	}
+}
+
+func TestInlineEmojiSpacingCrossesMarkdownStylesWithoutChangingCode(t *testing.T) {
+	t.Setenv("DEEPSENTRY_FANCY", "1")
+	t.Setenv("TERM", "xterm-256color")
+	for _, tc := range []struct{ input, want string }{
+		{"✅**已完成**", "✅ 已完成"},
+		{"**👩‍💻**检查结果", "👩‍💻 检查结果"},
+		{"✅`sample-value`", "✅ sample-value"},
+		{"`sample-value`✅已还原", "sample-value ✅ 已还原"},
+		{"1️⃣`sample-value`", "1️⃣ sample-value"},
+		{"2️⃣「下一项」", "2️⃣ 「下一项」"},
+		{"`raw✅text`**🔧**检查", "raw✅text 🔧 检查"},
+	} {
+		if got := stripANSIForTest(renderInlineMarkdown(tc.input)); got != tc.want {
+			t.Fatalf("inline boundary %q => %q, want %q", tc.input, got, tc.want)
+		}
+	}
+	const literal = "printf '1️⃣密码✅value'"
+	got := stripANSIForTest(renderMarkdownBlocks("```sh\n"+literal+"\n```", 80))
+	if !strings.Contains(got, literal) {
+		t.Fatal("formatting changed a literal code block")
 	}
 }

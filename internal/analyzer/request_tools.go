@@ -50,7 +50,7 @@ func nativeToolSelection(cfg config.Config, messages []Message) (int, string, []
 }
 
 func canonicalNativeTools(definitions []ToolDefinition) []ToolDefinition {
-	// Keep the three control functions in their fixed order; ranking chooses
+	// Keep the control functions in their fixed order; ranking chooses
 	// membership, not wire order, so score changes do not churn the same set.
 	if len(definitions) > alwaysVisibleNativeSchemaCount {
 		tail := definitions[alwaysVisibleNativeSchemaCount:]

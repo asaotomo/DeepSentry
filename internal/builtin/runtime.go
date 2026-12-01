@@ -22,7 +22,7 @@ func NewRuntime(osHint string, isRemote bool) Runtime {
 	return Runtime{
 		IsWindows: strings.Contains(strings.ToLower(osHint), "windows"),
 		IsRemote:  isRemote,
-		Exec:      executor.Current,
+		Exec:      executor.Active(),
 	}
 }
 
@@ -90,7 +90,7 @@ func (rt Runtime) executor() executor.Executor {
 	if rt.Exec != nil {
 		return rt.Exec
 	}
-	return executor.Current
+	return executor.Active()
 }
 
 func (rt Runtime) context() context.Context {
