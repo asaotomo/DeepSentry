@@ -38,6 +38,8 @@ func TestWriteConfigAsPrivatePreservesConfigWhenEncodingFails(t *testing.T) {
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	previousPath := filepath.Join(dir, "previous.yaml")
+	viper.SetConfigFile(previousPath)
 
 	viper.Set("api_key", make(chan string))
 	if err := WriteConfigAsPrivate(path); err == nil {
@@ -49,6 +51,9 @@ func TestWriteConfigAsPrivatePreservesConfigWhenEncodingFails(t *testing.T) {
 	}
 	if string(data) != string(original) {
 		t.Fatal("existing config changed after encoding failed")
+	}
+	if got := viper.ConfigFileUsed(); got != previousPath {
+		t.Fatalf("failed save changed the active config path: %q", got)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -69,5 +74,8 @@ func TestWriteConfigAsPrivatePreservesConfigWhenEncodingFails(t *testing.T) {
 	var saved map[string]string
 	if err := json.Unmarshal(data, &saved); err != nil || saved["api_key"] != "fixture-key" {
 		t.Fatal("config was not saved using the destination format")
+	}
+	if got := viper.ConfigFileUsed(); got != path {
+		t.Fatalf("successful save did not register its config path: %q", got)
 	}
 }

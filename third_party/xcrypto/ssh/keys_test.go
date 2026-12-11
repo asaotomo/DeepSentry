@@ -14,6 +14,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
@@ -32,8 +33,6 @@ func rawKey(pub PublicKey) interface{} {
 	switch k := pub.(type) {
 	case *rsaPublicKey:
 		return (*rsa.PublicKey)(k)
-	case *dsaPublicKey:
-		return (*dsa.PublicKey)(k)
 	case *ecdsaPublicKey:
 		return (*ecdsa.PublicKey)(k)
 	case ed25519PublicKey:
@@ -69,6 +68,53 @@ func TestParsePublicKeyWithSigningAlgoAsKeyFormat(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `signature algorithm "rsa-sha2-256" isn't a key format`) {
 		t.Errorf(`got %v, expected 'signature algorithm "rsa-sha2-256" isn't a key format'`, err)
+	}
+}
+
+func TestParsePublicKeyUnknownAlgoSanitized(t *testing.T) {
+	in := Marshal(struct{ Algo string }{"evil\x1b[31m\r\n"})
+	_, err := ParsePublicKey(in)
+	if err == nil {
+		t.Fatal("parsing a public key with an unknown algorithm succeeded unexpectedly")
+	}
+	if want := `ssh: unknown key algorithm: "evil\x1b[31m\r\n"`; err.Error() != want {
+		t.Errorf("got %q, want %q", err, want)
+	}
+}
+
+func TestVerifySignatureFormatSanitized(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]PublicKey{
+		"sk-ecdsa":   &skECDSAPublicKey{PublicKey: ecKey.PublicKey},
+		"sk-ed25519": &skEd25519PublicKey{PublicKey: edPub},
+		"cert":       testSigners["cert"].PublicKey(),
+	}
+	for name, k := range testPublicKeys {
+		keys[name] = k
+	}
+
+	const format = "evil\x1b[31m\r\n"
+	for name, k := range keys {
+		t.Run(name, func(t *testing.T) {
+			err := k.Verify([]byte("data"), &Signature{Format: format})
+			if err == nil {
+				t.Fatal("Verify succeeded unexpectedly")
+			}
+			got := err.Error()
+			if !strings.Contains(got, `"evil\x1b[31m\r\n"`) {
+				t.Errorf("got %q, want it to contain the quoted signature format", got)
+			}
+			if bad := "\n\r\x1b"; strings.ContainsAny(got, bad) {
+				t.Errorf("got %q, want none of %q", got, bad)
+			}
+		})
 	}
 }
 
@@ -545,24 +591,116 @@ func TestParseEncryptedPrivateKeyExcessiveBcryptRounds(t *testing.T) {
 	}
 }
 
-func TestParseDSA(t *testing.T) {
-	// We actually exercise the ParsePrivateKey codepath here, as opposed to
-	// using the ParseRawPrivateKey+NewSignerFromKey path that testdata_test.go
-	// uses.
-	s, err := ParsePrivateKey(testdata.PEMBytes["dsa"])
-	if err != nil {
-		t.Fatalf("ParsePrivateKey returned error: %s", err)
+func TestDeepSentryDSALegacyKeys(t *testing.T) {
+	dsaPEM := []byte(`-----BEGIN DSA PRIVATE KEY-----
+MIIBuwIBAAKBgQD6PDSEyXiI9jfNs97WuM46MSDCYlOqWw80ajN16AohtBncs1YB
+lHk//dQOvCYOsYaE+gNix2jtoRjwXhDsc25/IqQbU1ahb7mB8/rsaILRGIbA5WH3
+EgFtJmXFovDz3if6F6TzvhFpHgJRmLYVR8cqsezL3hEZOvvs2iH7MorkxwIVAJHD
+nD82+lxh2fb4PMsIiaXudAsBAoGAQRf7Q/iaPRn43ZquUhd6WwvirqUj+tkIu6eV
+2nZWYmXLlqFQKEy4Tejl7Wkyzr2OSYvbXLzo7TNxLKoWor6ips0phYPPMyXld14r
+juhT24CrhOzuLMhDduMDi032wDIZG4Y+K7ElU8Oufn8Sj5Wge8r6ANmmVgmFfynr
+FhdYCngCgYEA3ucGJ93/Mx4q4eKRDxcWD3QzWyqpbRVRRV1Vmih9Ha/qC994nJFz
+DQIdjxDIT2Rk2AGzMqFEB68Zc3O+Wcsmz5eWWzEwFxaTwOGWTyDqsDRLm3fD+QYj
+nOwuxb0Kce+gWI8voWcqC9cyRm09jGzu2Ab3Bhtpg8JJ8L7gS3MRZK4CFEx4UAfY
+Fmsr0W6fHB9nhS4/UXM8
+-----END DSA PRIVATE KEY-----
+`)
+	if _, err := ParseRawPrivateKey(dsaPEM); err != nil {
+		t.Fatal("ParseRawPrivateKey rejected a legacy DSA key:", err)
+	}
+	if _, err := ParsePrivateKey(dsaPEM); err != nil {
+		t.Fatal("ParsePrivateKey rejected a legacy DSA key:", err)
 	}
 
-	data := []byte("sign me")
-	sig, err := s.Sign(rand.Reader, data)
-	if err != nil {
-		t.Fatalf("dsa.Sign: %v", err)
+	block, _ := pem.Decode(dsaPEM)
+	if _, err := ParseDSAPrivateKey(block.Bytes); err != nil {
+		t.Fatal("ParseDSAPrivateKey rejected a legacy DSA key:", err)
 	}
 
-	if err := s.PublicKey().Verify(data, sig); err != nil {
-		t.Errorf("Verify failed: %v", err)
+	var k struct {
+		Version       int
+		P, Q, G, Y, X *big.Int
 	}
+	if _, err := asn1.Unmarshal(block.Bytes, &k); err != nil {
+		t.Fatal(err)
+	}
+	priv := &dsa.PrivateKey{
+		PublicKey: dsa.PublicKey{
+			Parameters: dsa.Parameters{P: k.P, Q: k.Q, G: k.G},
+			Y:          k.Y,
+		},
+		X: k.X,
+	}
+	if _, err := NewSignerFromKey(priv); err != nil {
+		t.Fatal("NewSignerFromKey rejected a legacy DSA key:", err)
+	}
+	if _, err := NewPublicKey(&priv.PublicKey); err != nil {
+		t.Fatal("NewPublicKey rejected a legacy DSA key:", err)
+	}
+
+	pub := Marshal(struct {
+		Name       string
+		P, Q, G, Y *big.Int
+	}{InsecureKeyAlgoDSA, priv.P, priv.Q, priv.G, priv.Y})
+	if _, err := ParsePublicKey(pub); err != nil {
+		t.Fatal("ParsePublicKey rejected a legacy DSA key:", err)
+	}
+	authorizedKey := InsecureKeyAlgoDSA + " " + base64.StdEncoding.EncodeToString(pub)
+	if _, _, _, _, err := ParseAuthorizedKey([]byte(authorizedKey)); err != nil {
+		t.Fatal("ParseAuthorizedKey rejected a legacy DSA key:", err)
+	}
+
+	cert := Marshal(struct {
+		Name string
+		Rest []byte `ssh:"rest"`
+	}{InsecureCertAlgoDSAv01, pub})
+	if _, err := ParsePublicKey(cert); err == nil {
+		t.Error("ParsePublicKey accepted a DSA certificate")
+	}
+	// DSA must remain restricted to the explicit legacy registry.
+	modern := SupportedAlgorithms()
+	for _, list := range [][]string{modern.HostKeys, modern.PublicKeyAuths, defaultHostKeyAlgos, defaultPubKeyAuthAlgos} {
+		for _, algorithm := range list {
+			if algorithm == InsecureKeyAlgoDSA || algorithm == InsecureCertAlgoDSAv01 {
+				t.Fatal("DSA leaked into modern defaults")
+			}
+		}
+	}
+	signer, err := NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := []byte("legacy DSA verification")
+	signature, err := signer.Sign(rand.Reader, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParsePublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parsed.Verify(message, signature); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"oversized Q", "out of range Y", "out of range G"} {
+		p, q, g, y := priv.P, priv.Q, priv.G, priv.Y
+		switch change {
+		case "oversized Q":
+			q = new(big.Int).Lsh(big.NewInt(1), 4096)
+		case "out of range Y":
+			y = new(big.Int).Add(p, big.NewInt(1))
+		case "out of range G":
+			g = new(big.Int).Set(p)
+		}
+		malformed := Marshal(struct {
+			Name       string
+			P, Q, G, Y *big.Int
+		}{InsecureKeyAlgoDSA, p, q, g, y})
+		if _, err := ParsePublicKey(malformed); err == nil {
+			t.Fatalf("accepted %s", change)
+		}
+	}
+
 }
 
 // Tests for authorized_keys parsing.
@@ -602,72 +740,6 @@ func TestMarshalParsePublicKey(t *testing.T) {
 	}
 	if !reflect.DeepEqual(actPub, pub) {
 		t.Errorf("got %v, expected %v", actPub, pub)
-	}
-}
-
-func TestParseDSAHugeQ(t *testing.T) {
-	P := new(big.Int).Lsh(big.NewInt(1), 1023)
-	Q := new(big.Int).Lsh(big.NewInt(1), 20000) // very large
-	// G and Y: Dummy values, just needs to be < P to pass that specific check
-	G := big.NewInt(2)
-	Y := big.NewInt(5)
-
-	rawKey := struct {
-		P, Q, G, Y *big.Int
-	}{
-		P: P,
-		Q: Q,
-		G: G,
-		Y: Y,
-	}
-
-	inputBytes := Marshal(&rawKey)
-
-	_, _, err := parseDSA(inputBytes)
-	if err == nil {
-		t.Fatal("parseDSA accepted a DSA key with large Q")
-	}
-
-	expectedError := "ssh: unsupported DSA sub-prime size"
-	if !strings.Contains(err.Error(), expectedError) {
-		t.Errorf("unexpected error message: got %q, want substring %q", err.Error(), expectedError)
-	}
-}
-
-func TestParseDSAYOutOfRange(t *testing.T) {
-	// Valid 1024/160 parameters (values don't need to be a real DSA group,
-	// they only need to pass the checkDSAParams bit-length checks and the
-	// G < P / G > 0 checks).
-	P := new(big.Int).Lsh(big.NewInt(1), 1023)
-	P.SetBit(P, 0, 1) // make P odd so it can pass as a prime candidate shape
-	Q := new(big.Int).Lsh(big.NewInt(1), 159)
-	Q.SetBit(Q, 0, 1)
-	G := big.NewInt(2)
-
-	for _, tc := range []struct {
-		name string
-		Y    *big.Int
-	}{
-		{"Y_zero", big.NewInt(0)},
-		{"Y_negative", big.NewInt(-1)},
-		{"Y_equals_P", new(big.Int).Set(P)},
-		{"Y_greater_than_P", new(big.Int).Add(P, big.NewInt(1))},
-		{"Y_much_greater_than_P", new(big.Int).Lsh(big.NewInt(1), 20000)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rawKey := struct {
-				P, Q, G, Y *big.Int
-			}{P: P, Q: Q, G: G, Y: tc.Y}
-
-			_, _, err := parseDSA(Marshal(&rawKey))
-			if err == nil {
-				t.Fatalf("parseDSA accepted a DSA key with Y=%s (P=%s)", tc.Y, P)
-			}
-			expectedError := "DSA public value Y out of range"
-			if !strings.Contains(err.Error(), expectedError) {
-				t.Errorf("unexpected error message: got %q, want substring %q", err.Error(), expectedError)
-			}
-		})
 	}
 }
 
@@ -1035,6 +1107,24 @@ var knownHostsParseTests = []struct {
 		"", "", nil, "",
 	},
 	{
+		"localhost ssh-rsa aabbccdd\nnext line",
+		"short read",
+
+		"", "", nil, "next line",
+	},
+	{
+		"localhost ssh-ed25519 {RSAPUB}\nnext line",
+		"key type mismatch",
+
+		"", "", nil, "next line",
+	},
+	{
+		"localhost ssh-rsa\nnext line",
+		"invalid entry",
+
+		"", "", nil, "next line",
+	},
+	{
 		// Declared key type does not match the type embedded in the blob.
 		"localhost ssh-ed25519 {RSAPUB}",
 		"key type mismatch",
@@ -1117,6 +1207,9 @@ func TestKnownHostsParsing(t *testing.T) {
 				t.Errorf("#%d: unexpectedly failed with %q", i, err)
 			} else if !strings.Contains(err.Error(), test.err) {
 				t.Errorf("#%d: expected error containing %q, but got %q", i, test.err, err)
+			}
+			if rest := string(rest); rest != test.rest {
+				t.Errorf("#%d: expected remaining input to be %q, but got %q", i, test.rest, rest)
 			}
 			continue
 		} else if len(test.err) != 0 {

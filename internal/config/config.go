@@ -811,5 +811,11 @@ func WriteConfigAsPrivate(path string) error {
 	if err := viper.WriteConfigAs(pending.Name()); err != nil {
 		return err
 	}
-	return os.Rename(pending.Name(), path)
+	if err := os.Rename(pending.Name(), path); err != nil {
+		return err
+	}
+	// WriteConfigAs does not register its destination. The first-run wizard
+	// must retain the saved path for --chat and other child processes using -c.
+	viper.SetConfigFile(path)
+	return nil
 }

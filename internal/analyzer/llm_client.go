@@ -257,6 +257,7 @@ func callLLMWithUsageContext(ctx context.Context, messages []Message, useNativeT
 	}
 	ctx = withRequestToolsCache(ctx)
 	baseCfg := config.OperatorRuntimeSnapshot(config.GlobalConfig)
+	messages = pruneUnavailableHistoryImages(messages)
 	messages, privacy, err := protectAgentMessages(baseCfg, messages, ctx)
 	if err != nil {
 		return LLMResult{}, err
@@ -331,6 +332,10 @@ func callLLMWithUsageContext(ctx context.Context, messages []Message, useNativeT
 				return result, nil
 			}
 			lastErr = err
+			var invalidImage *imageInputError
+			if errors.As(err, &invalidImage) {
+				return LLMResult{}, fmt.Errorf("图片附件不可用: %w", err)
+			}
 			if ctx.Err() != nil {
 				return LLMResult{}, ctx.Err()
 			}
@@ -859,6 +864,10 @@ func buildOpenAIResponsesInput(messages []Message) (interface{}, error) {
 
 func isRetryable(err error) bool {
 	if err == nil {
+		return false
+	}
+	var invalidImage *imageInputError
+	if errors.As(err, &invalidImage) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) {

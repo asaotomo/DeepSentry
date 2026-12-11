@@ -70,6 +70,42 @@ func TestWizardSaveActivatesAndPersistsTheSamePrivacyChoice(t *testing.T) {
 	}
 }
 
+func TestFirstWizardSaveRecordsConfigPathForChatChild(t *testing.T) {
+	before := config.GlobalConfig
+	viper.Reset()
+	t.Cleanup(func() { viper.Reset(); config.GlobalConfig = before })
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	var notFound viper.ConfigFileNotFoundError
+	if err := config.InitConfig(""); !errors.As(err, &notFound) {
+		t.Fatalf("first run should enter the wizard, got %v", err)
+	}
+	viper.Set("provider", "custom")
+	viper.Set("api_protocol", "openai_chat")
+	viper.Set("api_url", "http://127.0.0.1:11434/v1")
+	viper.Set("model_name", "first-run-model")
+	if err := saveWizardConfig(nil); err != nil {
+		t.Fatal(err)
+	}
+	path := viper.ConfigFileUsed()
+	if path == "" {
+		t.Fatal("saved config path is empty; /connect would pass the working directory to --chat -c")
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("saved config path must be a regular file: %q, %v", path, err)
+	}
+	// A chat child starts with a fresh Viper and must load the saved file via -c.
+	viper.Reset()
+	if err := config.InitConfig(path); err != nil {
+		t.Fatalf("chat child could not load the first-run config: %v", err)
+	}
+	if config.GlobalConfig.ModelName != "first-run-model" {
+		t.Fatal("chat child loaded a different model configuration")
+	}
+}
+
 func setupWizardSaveTest(t *testing.T) (string, []byte) {
 	t.Helper()
 	before := config.GlobalConfig

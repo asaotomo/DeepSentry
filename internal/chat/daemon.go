@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -101,6 +102,13 @@ func StartOwnedChat(cfg config.ChatConfig, h Handoff) (*exec.Cmd, error) {
 	if strings.TrimSpace(h.Executable) == "" || strings.TrimSpace(h.ConfigPath) == "" {
 		return nil, errors.New("缺少可执行文件或配置路径，无法启动聊天服务")
 	}
+	info, err := os.Stat(h.ConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("无法读取聊天服务配置文件 %s: %w", h.ConfigPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("聊天服务配置路径不是普通文件: %s", h.ConfigPath)
+	}
 	if meta, err := readDaemonMeta(cfg); err == nil && processAlive(meta.PID) {
 		return nil, nil
 	}
@@ -122,26 +130,45 @@ func StartOwnedChat(cfg config.ChatConfig, h Handoff) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
+	diagnostics := &tailBuffer{limit: 4096}
+	output := io.MultiWriter(logFile, diagnostics)
+	cmd.Stdout = output
+	cmd.Stderr = output
+	cmd.WaitDelay = 3 * time.Second
 	configureOwned(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
 		return nil, err
 	}
+	exited := make(chan error, 1)
 	go func() {
-		_ = cmd.Wait()
+		err := cmd.Wait()
 		_ = logFile.Close()
+		exited <- err
 	}()
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		if meta, err := readDaemonMeta(cfg); err == nil && processAlive(meta.PID) {
-			return cmd, nil
+	timeout := time.NewTimer(8 * time.Second)
+	defer timeout.Stop()
+	poll := time.NewTicker(100 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case err := <-exited:
+			if err == nil {
+				err = errors.New("进程在就绪前退出")
+			}
+			if detail := strings.TrimSpace(diagnostics.String()); detail != "" {
+				return nil, fmt.Errorf("聊天服务启动失败: %w；%s（日志: %s）", err, detail, logPath)
+			}
+			return nil, fmt.Errorf("聊天服务启动失败: %w（日志: %s）", err, logPath)
+		case <-poll.C:
+			if meta, err := readDaemonMeta(cfg); err == nil && processAlive(meta.PID) {
+				return cmd, nil
+			}
+		case <-timeout.C:
+			_ = killDaemon(cmd.Process.Pid)
+			return nil, fmt.Errorf("聊天服务启动超时，请查看 %s", logPath)
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
-	_ = killDaemon(cmd.Process.Pid)
-	return nil, errors.New("聊天服务启动超时，请查看 reports/chat/daemon.log")
 }
 
 func (o *Owner) Ensure(cfg config.ChatConfig, h Handoff) error {

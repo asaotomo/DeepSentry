@@ -282,7 +282,11 @@ func (m *AgentModel) ensureOwnedChat() error {
 	if err != nil {
 		return err
 	}
-	cfgPath, err := filepath.Abs(viper.ConfigFileUsed())
+	cfgPath := strings.TrimSpace(viper.ConfigFileUsed())
+	if cfgPath == "" {
+		return fmt.Errorf("未找到已保存的配置文件，请先完成配置向导")
+	}
+	cfgPath, err = filepath.Abs(cfgPath)
 	if err != nil {
 		return err
 	}

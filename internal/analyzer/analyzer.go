@@ -307,6 +307,9 @@ func RunAgentStepWithOptions(opts StepOptions) (result AgentResponse, resultErr 
 	}
 	sysCtx := opts.SysCtx
 	history := opts.History
+	if history != nil {
+		*history = pruneUnavailableHistoryImages(*history)
+	}
 	extraPrompt := opts.ExtraPrompt
 	nativeTransport := NativeToolTransportAvailable(config.GlobalConfig, opts.UseNativeTools)
 

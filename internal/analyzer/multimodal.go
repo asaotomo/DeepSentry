@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,6 +43,63 @@ type openAIImageURL struct {
 type materializedImage struct {
 	Attachment ImageAttachment
 	Data       []byte
+}
+
+// imageInputError is a local validation failure. A retry or provider failover
+// cannot repair a missing, changed or invalid local image file.
+type imageInputError struct{ err error }
+
+func (e *imageInputError) Error() string { return e.err.Error() }
+func (e *imageInputError) Unwrap() error { return e.err }
+
+// pruneUnavailableHistoryImages preserves text and valid attachments while
+// replacing missing historical images with an explicit evidence boundary.
+// The latest real user input stays strict; tool screenshots can be recaptured.
+// Copy on change keeps request conversion from mutating its caller's history.
+func pruneUnavailableHistoryImages(messages []Message) []Message {
+	latestUser := -1
+	for i, message := range messages {
+		if IsRealUserTurn(message) || (message.Role == "user" && !message.Synthetic && strings.TrimSpace(message.Content) == "") {
+			latestUser = i
+		}
+	}
+	var next []Message
+	for i, message := range messages {
+		var kept []ImageAttachment
+		var missing []string
+		for j, attachment := range message.Attachments {
+			eligible := i < latestUser || (message.Synthetic && isHistoryDesktopShot(attachment.Path))
+			if eligible {
+				_, err := os.Stat(attachment.Path)
+				if errors.Is(err, os.ErrNotExist) {
+					if kept == nil {
+						kept = append(make([]ImageAttachment, 0, len(message.Attachments)), message.Attachments[:j]...)
+					}
+					name := attachment.Name
+					if name == "" {
+						name = filepath.Base(attachment.Path)
+					}
+					missing = append(missing, name)
+					continue
+				}
+			}
+			if kept != nil {
+				kept = append(kept, attachment)
+			}
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		if next == nil {
+			next = append([]Message(nil), messages...)
+		}
+		next[i].Attachments = kept
+		next[i].Content = strings.TrimSpace(message.Content + "\n[此前图片附件已不可用：" + strings.Join(missing, "、") + "。原文件已不存在；需要时请重新附加图片或重新观察，不得据此推断当前画面。]")
+	}
+	if next != nil {
+		return next
+	}
+	return messages
 }
 
 // PrepareImageAttachment validates an image without retaining its bytes in
@@ -123,7 +181,12 @@ func MessagesHaveImages(messages []Message) bool {
 	return false
 }
 
-func materializeImages(attachments []ImageAttachment) ([]materializedImage, error) {
+func materializeImages(attachments []ImageAttachment) (_ []materializedImage, resultErr error) {
+	defer func() {
+		if resultErr != nil {
+			resultErr = &imageInputError{err: resultErr}
+		}
+	}()
 	if len(attachments) > MaxImagesPerMessage {
 		return nil, fmt.Errorf("单条消息最多允许 %d 张图片", MaxImagesPerMessage)
 	}

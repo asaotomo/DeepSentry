@@ -1551,6 +1551,7 @@ func printExitHint() {
 		exe = os.Args[0]
 	}
 	exe, _ = filepath.Abs(exe)
+	// #nosec G703 -- Read-only existence check of the local executable/argv path for the operator's exit hint.
 	if _, err := os.Stat(exe); err != nil {
 		fmt.Println("\n" + ui.Prefix("⚠️", "[WARN]") + "可执行文件已被删除或移动（常见于运行期间执行了 build.sh 重建 build/ 目录）。")
 		fmt.Println("   请重新编译后运行: bash build.sh && cd build && ./deepsentry -c config.yaml")

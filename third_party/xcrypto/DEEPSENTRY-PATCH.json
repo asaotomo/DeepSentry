@@ -1,12 +1,25 @@
 {
   "upstream": "golang.org/x/crypto",
-  "version": "v0.58.0",
+  "version": "v0.60.0",
   "license": "BSD-3-Clause (LICENSE preserved)",
-  "patch_scope": "legacy-only AES192-CBC/AES256-CBC and HMAC-MD5/HMAC-MD5-96; modern defaults and host-key verification unchanged; 1024-bit group minimum only for explicitly selected SHA1 GEX",
+  "patch_scope": "legacy-only AES192-CBC/AES256-CBC, HMAC-MD5/HMAC-MD5-96, and v0.58.0 DSA key compatibility; modern defaults and host-key verification unchanged; 1024-bit group minimum only for explicitly selected SHA1 GEX",
   "upstream_file_sha256": {
-    "ssh/common.go": "506eead19076f97e40400e9e52a4b37caf8f8c468d5e0fa97f341eb0616b9ca8",
+    "ssh/common.go": "03853e16d869022dfa1f5c868c4f61d8d75879e7a22c082a6f1091f0c9804c59",
     "ssh/cipher.go": "e7aa62253f84266bf5a90a8d26f908fa36cbf9732a09d775bc83e0922bd1fca6",
     "ssh/mac.go": "0894452248f590b8b26b97fa38b86116f9ef86305b4404096e4103e40537161c",
-    "ssh/kex.go": "0aed5134fc6e67e02fd40eca62a70547dee4d9317dffb3eff0e35052b5c39661"
+    "ssh/kex.go": "0aed5134fc6e67e02fd40eca62a70547dee4d9317dffb3eff0e35052b5c39661",
+    "ssh/keys.go": "ba477a8ff8539755440d32be53ecc40ee60824c1cf5f5732c28e5811a8713ed4",
+    "ssh/certs.go": "69f2d1be0df380fd6c558373ce09b797b68a40096c40b65c5de3544a227e385b"
+  },
+  "legacy_dsa_source": {
+    "upstream_version": "v0.58.0",
+    "source": "ssh/keys.go",
+    "sha256": "805c102eb987b391c6384fa3d4c31a025c7821e70a1a703d3d6443745881edb3",
+    "adapter": "ssh/deepsentry_legacy_dsa.go"
+  },
+  "adapted_tests": {
+    "ssh/keys_test.go": "Replace upstream DSA-removal expectation with preserved legacy key parsing/signature roundtrip and oversized parameter rejection; retain malformed certificate rejection.",
+    "ssh/server_test.go": "Use unknown algorithm identifiers to preserve unsupported-algorithm filtering coverage now that explicit legacy DSA is implemented.",
+    "ssh/knownhosts/knownhosts_test.go": "Use truly unknown key algorithms in invalid-line fixtures because legacy DSA known-host and revocation entries remain supported."
   }
 }

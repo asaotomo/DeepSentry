@@ -932,6 +932,7 @@ func persistMCPImage(data []byte, declaredMIME string) (ImageArtifact, error) {
 	if err != nil {
 		return ImageArtifact{}, err
 	}
+	// #nosec G703 -- The artifact directory is operator-controlled local configuration, not MCP response content.
 	if err := os.MkdirAll(absDir, 0o700); err != nil {
 		return ImageArtifact{}, err
 	}
@@ -939,6 +940,7 @@ func persistMCPImage(data []byte, declaredMIME string) (ImageArtifact, error) {
 	digest := fmt.Sprintf("%x", sum[:])
 	name := fmt.Sprintf("mcp_%s_%s%s", time.Now().Format("20060102_150405.000000000"), digest[:12], ext)
 	path := filepath.Join(absDir, name)
+	// #nosec G703 -- The basename contains only a local timestamp, hex digest and an allowlisted image extension.
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return ImageArtifact{}, err
@@ -946,11 +948,11 @@ func persistMCPImage(data []byte, declaredMIME string) (ImageArtifact, error) {
 	_, writeErr := file.Write(data)
 	closeErr := file.Close()
 	if writeErr != nil {
-		_ = os.Remove(path)
+		_ = os.Remove(path) // #nosec G703 -- Remove only the artifact created above with O_EXCL after a failed write.
 		return ImageArtifact{}, writeErr
 	}
 	if closeErr != nil {
-		_ = os.Remove(path)
+		_ = os.Remove(path) // #nosec G703 -- Remove only the artifact created above with O_EXCL after a failed close.
 		return ImageArtifact{}, closeErr
 	}
 	return ImageArtifact{Path: path, Name: name, MediaType: detected, Size: int64(len(data)), SHA256: digest}, nil
