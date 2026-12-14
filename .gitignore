@@ -1,5 +1,12 @@
 # Local secrets and operator-specific configuration
 /config.yaml
+/config.yml
+/config.json
+/config.local.*
+.deepsentry_backups/
+*.bak
+*.bak-*
+*.bak.*
 /config_*.yaml
 /.env
 /.env.*
@@ -38,23 +45,22 @@ Thumbs.db
 # Go test/build leftovers
 *.test
 *.prof
+/third_party/xcrypto/**/last-change
 
 # Local publication materials and development evidence
 /publication/
 /computer-use-helper
-/Deepsentry2.0.4海报.png
-/assets/DeepSentry-v2.0.*-poster.png
-/docs/images/deepsentry-v2.0.4-poster.png
-/docs/Verification-2.0.6.md
-/wechat-article-publish.skill
+/*海报*.png
+/assets/*-poster.png
+/docs/images/*-poster.png
+/*-publish.skill
 /docs/validation-*/
-/docs/Agent-进阶优化计划.md
-/docs/Agent-进阶优化验收-20261014.md
-/docs/Agent-进阶发布核验-20261014.json
-/docs/Computer-Use-OCU研究与优化-20261014.md
-/docs/Token-优化验收-2.0.6.md
-/docs/自身配置优化验收-20261014.md
-/docs/远程连接与代理兼容验收-20261014.md
+/docs/*验收-2.0.6.md
+/docs/*验收-20??????.md
+/docs/*核验-20??????.json
+/docs/*优化计划.md
+/docs/*研究与优化*.md
+/docs/Verification-2.0.6.md
 
 # Runtime captures from package-local tests
 **/reports/

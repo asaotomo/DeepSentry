@@ -7,3 +7,5 @@ Upstream v0.60.0 removed DSA support. DeepSentry retains the v0.58.0 DSA impleme
 Do not update this fork implicitly. Rebase the six modified upstream files and the DSA adapter, then rerun SSH packet/key tests and end-to-end negotiation/transfer regressions. DEEPSENTRY-PATCH.json records upstream file hashes and DSA source provenance.
 
 Unused upstream test trees are omitted; SSH unit tests/fixtures are retained for backend QA. The source does not contain provider keys.
+
+[Upstream source](https://go.googlesource.com/crypto/) · [Package documentation](https://pkg.go.dev/golang.org/x/crypto) · [Upstream contributions](https://go.dev/doc/contribute)
