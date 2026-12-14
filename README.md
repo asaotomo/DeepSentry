@@ -2,7 +2,7 @@
 
 # 🛡️ DeepSentry v2.0.7 Ultimate — 深海哨兵
 
-<h3>用中文检查主机、分析日志、生成巡检报告</h3>
+<h3>"让 AI 成为你的红蓝对抗伙伴与安全运维专家。"</h3>
 
 <p>
   <i>Your AI-powered Security Agent for Local, Remote & Fleet Auditing.</i>
