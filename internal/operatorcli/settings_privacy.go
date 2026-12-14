@@ -35,8 +35,8 @@ func MaskSettingsUtterance(cfg config.Config, utterance string, contexts ...cont
 	return masked, redactor, nil
 }
 
-// RestoreSettingsReply puts original values back into the model JSON before a
-// setting is saved or shown. Invalid protected JSON is not applied.
+// RestoreSettingsReply restores values needed for a local action. A question
+// is display text and must not expand echoed placeholders into credentials.
 func RestoreSettingsReply(raw string, redactor *modelservice.Redactor) (string, error) {
 	if redactor == nil {
 		return raw, nil
@@ -49,6 +49,10 @@ func RestoreSettingsReply(raw string, redactor *modelservice.Redactor) (string, 
 		}
 	}
 	if json.Valid([]byte(body)) {
+		var envelope struct{ Action string }
+		if json.Unmarshal([]byte(body), &envelope) == nil && envelope.Action == "clarify" {
+			return raw, nil
+		}
 		restored, err := redactor.RestoreLocalActionJSON(json.RawMessage(body))
 		if err != nil {
 			return "", err

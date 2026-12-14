@@ -46,6 +46,7 @@ type LLMToolCall struct {
 	Name      string
 	Arguments string
 	Extra     map[string]json.RawMessage
+	Gemini    *GeminiToolSignature `json:"-"`
 }
 
 type PartialStreamError struct {
@@ -430,7 +431,7 @@ type unsupportedFeatureKey struct {
 var unsupportedFeatures sync.Map
 
 func featureKey(cfg config.Config, feature string) unsupportedFeatureKey {
-	return unsupportedFeatureKey{url: config.NormalizeChatURL(cfg.ApiURL), model: cfg.ModelName, feature: feature}
+	return unsupportedFeatureKey{url: config.NormalizeAPIURL(cfg.ApiURL, config.ProtocolOpenAIChat), model: cfg.ModelName, feature: feature}
 }
 
 func isKnownUnsupported(cfg config.Config, feature string) bool {
@@ -590,7 +591,10 @@ func (call responsesFunctionCall) MarshalJSON() ([]byte, error) {
 	}
 	for name, value := range call.Extra {
 		switch name {
-		case "type", "call_id", "name", "arguments":
+		case "type", "call_id", "name", "arguments", "_gemini":
+			continue
+		}
+		if name == "extra_content" && hasGoogleMetadata(value) {
 			continue
 		}
 		if len(bytes.TrimSpace(value)) == 0 || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
@@ -945,12 +949,13 @@ func callOpenAICompatible(ctx context.Context, cfg config.Config, messages []Mes
 }
 
 func callOpenAICompatibleFormat(ctx context.Context, cfg config.Config, messages []Message, withTools bool, onStream func(string), format json.RawMessage) (LLMResult, error) {
-	url := config.NormalizeChatURL(cfg.ApiURL)
+	url := config.NormalizeAPIURL(cfg.ApiURL, config.ProtocolOpenAIChat)
 	useStream := onStream != nil
 	chatMessages, err := buildOpenAIChatMessages(messages)
 	if err != nil {
 		return LLMResult{}, err
 	}
+	prepareChatToolMetadata(cfg, chatMessages)
 	reqBody := ChatRequest{
 		Model:          cfg.ModelName,
 		Messages:       chatMessages,
@@ -1038,7 +1043,7 @@ func callOpenAICompatibleFormat(ctx context.Context, cfg config.Config, messages
 	if len(msg.ToolCalls) > 0 {
 		calls := make([]LLMToolCall, 0, len(msg.ToolCalls))
 		for _, call := range msg.ToolCalls {
-			calls = append(calls, LLMToolCall{ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments, Extra: call.Extra})
+			calls = append(calls, chatToolCall(cfg, call.ID, call.Function.Name, call.Function.Arguments, call.Extra))
 		}
 		result := LLMResult{Content: msg.Content, ReasoningContent: msg.ReasoningContent, ToolCallID: calls[0].ID, ToolCallName: calls[0].Name, ToolCallArgs: calls[0].Arguments, ToolCalls: calls, Usage: chatResp.Usage}
 		return result, finishReasonError(chatResp.Choices[0].FinishReason, result)
@@ -1132,6 +1137,7 @@ func callOpenAICompatibleStream(ctx context.Context, url string, cfg config.Conf
 		req.Header.Set("Authorization", "Bearer "+cfg.ApiKey)
 	}
 	client := config.HTTPClient(time.Duration(cfg.EffectiveLLMTimeout()) * time.Second)
+	bindGeminiChatEndpoint(client, cfg)
 	resp, err := client.Do(req)
 	if err != nil {
 		return LLMResult{}, err
@@ -1242,7 +1248,7 @@ stream:
 	calls := make([]LLMToolCall, 0, len(indexes))
 	for _, index := range indexes {
 		builder := toolBuilders[index]
-		call := LLMToolCall{ID: builder.id, Name: builder.name, Arguments: builder.args.String(), Extra: builder.extra}
+		call := chatToolCall(cfg, builder.id, builder.name, builder.args.String(), builder.extra)
 		calls = append(calls, call)
 	}
 	result := LLMResult{Content: content.String(), ReasoningContent: reasoningContent.String(), ToolCalls: calls, Usage: usage}
@@ -1553,7 +1559,8 @@ func anthropicMaxTokens(cfg config.Config) int {
 }
 
 func anthropicEffort(model string) string {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "claude-opus-5-5") {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(m, "claude-opus-5-5") || strings.HasPrefix(m, "claude-haiku-5-5") {
 		return "medium"
 	}
 	if anthropicUsesAdaptiveThinking(model) {
@@ -1564,10 +1571,8 @@ func anthropicEffort(model string) string {
 
 func anthropicUsesAdaptiveThinking(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
-	if m == "" || strings.Contains(m, "haiku") {
-		return false
-	}
-	return strings.Contains(m, "claude-opus-5") ||
+	return strings.Contains(m, "claude-haiku-5-5") ||
+		strings.Contains(m, "claude-opus-5") ||
 		strings.Contains(m, "claude-sonnet-5") ||
 		strings.Contains(m, "claude-fable-5") ||
 		strings.Contains(m, "claude-opus-4-8") ||
@@ -1584,7 +1589,7 @@ func recentToolSelectionContext(messages []Message, maxBytes int) string {
 	var userParts []string
 	userBytes := 0
 	for i := len(messages) - 1; i >= 0 && userBytes < maxBytes; i-- {
-		if messages[i].Role != "user" {
+		if !IsRealUserTurn(messages[i]) {
 			continue
 		}
 		content := strings.TrimSpace(messages[i].Content)
@@ -1605,7 +1610,7 @@ func recentToolSelectionContext(messages []Message, maxBytes int) string {
 	var parts []string
 	used := 0
 	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == "system" {
+		if messages[i].Role == "system" || messages[i].Synthetic || messages[i].Role == "user" {
 			continue
 		}
 		content := strings.TrimSpace(messages[i].Content)
@@ -1644,6 +1649,9 @@ func doHTTPPostReply(ctx context.Context, url string, cfg config.Config, payload
 		req.Header.Set("Authorization", "Bearer "+cfg.ApiKey)
 	}
 	client := config.HTTPClient(time.Duration(cfg.EffectiveLLMTimeout()) * time.Second)
+	if _, chat := payload.(ChatRequest); chat {
+		bindGeminiChatEndpoint(client, cfg)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, nil, err
@@ -1706,81 +1714,63 @@ func TruncateHistoryFallback(history *[]Message, keepRecent int) {
 
 // TruncateHistoryFallbackWithHints 在摘要服务不可用时仍保留原始目标、已有摘要与核心线索。
 func TruncateHistoryFallbackWithHints(history *[]Message, keepRecent int, pinnedContext string) {
-	truncateHistoryFallbackToBudget(history, keepRecent, pinnedContext, 0)
+	_ = truncateHistoryFallbackToBudget(history, keepRecent, pinnedContext, 0)
 }
 
-func truncateHistoryFallbackToBudget(history *[]Message, keepRecent int, pinnedContext string, tokenBudget int) {
-	if history == nil || keepRecent <= 0 {
-		return
+func truncateHistoryFallbackToBudget(history *[]Message, keepRecent int, pinnedContext string, tokenBudget int, contexts ...context.Context) error {
+	if history == nil || len(*history) == 0 || keepRecent <= 0 {
+		return nil
 	}
 	h := *history
 	if len(h) <= keepRecent+2 && (tokenBudget <= 0 || EstimateMessagesTokens(h) <= tokenBudget) {
-		return
+		return nil
 	}
-	if keepRecent > len(h) {
-		keepRecent = len(h)
+	keepRecent = min(keepRecent, len(h))
+	goal, latest := historyInstructions(h)
+	header := fmt.Sprintf("【前情提要】(摘要服务不可用，机械保留最近 %d 条)", keepRecent)
+	parts := historyEnvelope(header, goal, latest, pinnedContext)
+	if previous, index := latestHistorySummary(h); index >= 0 {
+		// Carry the last useful model summary once, without recursively
+		// embedding old fallback envelopes and superseded instructions.
+		const previousHeader = "【上一次有效摘要】\n"
+		if strings.HasPrefix(previous.Content, fallbackHeader+"(摘要服务不可用") {
+			_, previous.Content, _ = strings.Cut(previous.Content, previousHeader)
+		}
+		if previous.Content != "" {
+			previous.Content = previousHeader + trimContextText(previous.Content, 8000)
+			parts = append(parts, previous)
+		}
+		h = append(h[:index:index], h[index+1:]...)
 	}
-	trimmed := append([]Message(nil), h[len(h)-keepRecent:]...)
-	goal := firstHistoryUserGoal(h)
-	latestDirective := latestHistoryUserDirective(h)
-	priorSummary := latestHistorySummary(h)
-	var context strings.Builder
-	context.WriteString(fmt.Sprintf("【前情提要】(摘要服务不可用，机械保留最近 %d 条)\n", keepRecent))
-	if goal != "" {
-		context.WriteString("【原始用户目标】\n")
-		context.WriteString(trimContextText(goal, 3000))
-		context.WriteString("\n")
+	summaryBudget := tokenBudget
+	// Reserve space for the entire newest batch, even if keepRecent would
+	// otherwise only count the last tool result.
+	_, tail := recentHistoryTail(h, keepRecent, -1, false)
+	tailCost := EstimateMessagesTokens(tail)
+	if tokenBudget > 0 {
+		summaryBudget -= min(tokenBudget/2, tailCost)
 	}
-	if latestDirective != "" && latestDirective != goal {
-		context.WriteString("【最新用户补充/修正】\n")
-		context.WriteString(trimContextText(latestDirective, 3000))
-		context.WriteString("\n")
-	}
-	if strings.TrimSpace(pinnedContext) != "" {
-		context.WriteString(trimContextText(pinnedContext, 8000))
-		context.WriteString("\n")
-	}
-	var parts []Message
-	if priorSummary.Content != "" {
-		context.WriteString("【上一次有效摘要】")
-		parts = append(parts, Message{Role: "system", Content: context.String()})
-		priorSummary.Content = trimContextText(priorSummary.Content, 8000)
-		parts = append(parts, priorSummary)
-		context.Reset()
-	}
-	context.WriteString("较早原始对话已省略；以上固定信息与最近步骤继续有效。")
-	parts = append(parts, Message{Role: "system", Content: context.String()})
-	contextMessage, err := compactedHistoryMessage(parts)
+	summary, err := compactedHistoryMessage(parts, summaryBudget, contexts...)
 	if err != nil {
-		contextMessage = Message{Role: "system", Content: "【前情提要】无法安全保存摘要，请参考最近的对话。", ProtectedReport: true}
+		return fmt.Errorf("无法安全生成回退摘要，已保留会话历史: %w", err)
 	}
 	if tokenBudget > 0 {
-		remaining := tokenBudget - EstimateMessagesTokens([]Message{contextMessage})
-		if remaining < 256 {
-			remaining = 256
+		remaining := tokenBudget - EstimateMessagesTokens([]Message{summary})
+		if summary.Content == "" || remaining < 0 {
+			summary = Message{}
+			remaining = tokenBudget
 		}
-		selected := make([]Message, 0, len(trimmed))
-		for i := len(trimmed) - 1; i >= 0 && remaining > 0; i-- {
-			message := trimmed[i]
-			cost := 4 + EstimateTextTokens(message.Role) + EstimateTextTokens(message.Content)
-			if cost > remaining {
-				message.Content = trimContextTextToTokens(message.Content, maxAnalyzerInt(64, remaining-8))
-				cost = 4 + EstimateTextTokens(message.Role) + EstimateTextTokens(message.Content)
-			}
-			selected = append(selected, message)
-			remaining -= cost
+		if tailCost > remaining {
+			_, tail = recentHistoryTail(h, keepRecent, remaining, true)
 		}
-		for i, j := 0, len(selected)-1; i < j; i, j = i+1, j-1 {
-			selected[i], selected[j] = selected[j], selected[i]
-		}
-		trimmed = selected
 	}
-	*history = append([]Message{contextMessage}, trimmed...)
+	*history = prependSummary(summary, tail, tokenBudget)
+	return nil
 }
 
 func isGPT6ReasoningModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
-	for _, id := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
+	for _, id := range []string{"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
 		if m == id || strings.HasPrefix(m, id+"-20") {
 			return true
 		}

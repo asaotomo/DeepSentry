@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"ai-edr/internal/config"
 	"ai-edr/internal/modelservice"
 	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/term"
@@ -27,6 +28,7 @@ const modelUsage = `用法: deepsentry model <命令> [选项]
   setup   设置智能脱敏的默认状态
   settings  让模型理解自然语言并调整脱敏设置
   list    实时获取模型 ID、上下文和多模态元数据
+  presets [服务商]  离线查看默认模型和候选 ID，无需密钥
   ask     向指定模型提问，支持单张图像和可选文本脱敏
   redact  在本机预览文本脱敏结果
   search  DeepSeek 网页搜索
@@ -52,6 +54,8 @@ func RunModel(args []string) int {
 	var redact, content bool
 	var count int
 	switch op {
+	case "presets":
+		flags.StringVar(&provider, "provider", "", "按服务商筛选，例如 openai、google、deepseek")
 	case "list":
 	case "ask", "settings", "redact", "search", "tts":
 		flags.StringVar(&input, "input", "-", "UTF-8 文本文件；- 为标准输入")
@@ -64,10 +68,7 @@ func RunModel(args []string) int {
 		return 2
 	}
 	if op == "ask" || op == "list" || op == "settings" {
-		providers := "deepseek | gemini | anthropic | openrouter | xai | ollama | compatible"
-		if op == "list" {
-			providers += " | openai | lmstudio | llamacpp"
-		}
+		providers := "使用 model presets 中的服务商名称，或 gemini、openrouter、ollama、lmstudio、llamacpp、vllm、sglang、localai、compatible"
 		flags.StringVar(&provider, "provider", "deepseek", providers)
 		flags.StringVar(&base, "base-url", "", "模型基础 URL，适用于 compatible、ollama、lmstudio 或 llamacpp")
 		flags.StringVar(&keyEnv, "key-env", "", "API Key 环境变量名，适用于 compatible、ollama、lmstudio 或 llamacpp")
@@ -78,11 +79,11 @@ func RunModel(args []string) int {
 	}
 	switch op {
 	case "ask":
-		flags.StringVar(&model, "model", "", "模型 ID。默认服务商使用 deepseek-flash")
+		flags.StringVar(&model, "model", "", "模型 ID。留空使用该服务商的内置默认值，本地或自定义服务请显式指定")
 		flags.StringVar(&thinking, "thinking", "auto", "DeepSeek 思考档位。auto | off | on | low | high | max")
 		flags.StringVar(&image, "image", "", "可选的本地图像文件")
 	case "settings":
-		flags.StringVar(&model, "model", "", "设置助手使用的模型 ID。默认服务商使用 deepseek-flash")
+		flags.StringVar(&model, "model", "", "设置助手使用的模型 ID。留空使用该服务商的内置默认值")
 	case "redact":
 		redact = true
 	case "search":
@@ -104,13 +105,33 @@ func RunModel(args []string) int {
 		}
 		return 2
 	}
+	if op == "presets" {
+		if flags.NArg() > 1 || flags.NArg() == 1 && provider != "" {
+			fmt.Fprintln(os.Stderr, "用法: deepsentry model presets [服务商]")
+			return 2
+		}
+		if flags.NArg() == 1 {
+			provider = flags.Arg(0)
+		}
+		report, err := ModelPresets(provider)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		fmt.Println(report)
+		return 0
+	}
 	if flags.NArg() != 0 || (op == "fetch" && target == "") || (op == "tts" && out == "") || ((op == "ocr" || op == "asr") && input == "") {
 		flags.Usage()
 		return 2
 	}
-	if (op == "ask" || op == "settings") && (provider == "openai" || provider == "llamacpp") {
-		fmt.Fprintln(os.Stderr, "此服务商在 model list 下可用。问答服务商请查看 model ask --help")
-		return 2
+	if op == "list" || op == "ask" || op == "settings" {
+		service, err := resolveModelService(op, modelServiceOptions{provider, base, keyEnv, model})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		provider, base, keyEnv, model = service.provider, service.base, service.keyEnv, service.model
 	}
 	var stdin *bufio.Reader
 	if usesPrivacy {
@@ -162,6 +183,62 @@ func RunModel(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+type modelServiceOptions struct {
+	provider, base, keyEnv, model string
+}
+
+// Keep the standalone commands config-free. Reuse the main catalog for
+// defaults, using native adapters where available and the fixed vendor Chat
+// endpoint otherwise. Never pair an implicit credential with a caller URL.
+func resolveModelService(op string, opt modelServiceOptions) (modelServiceOptions, error) {
+	opt.provider = config.CanonicalProviderID(opt.provider)
+	if opt.provider == "gemini" {
+		opt.provider = "google"
+	}
+	if opt.provider == "compatible" || opt.provider == "custom" {
+		opt.provider = "compatible"
+		return opt, nil
+	}
+	preset, ok := config.FindProvider(opt.provider)
+	if !ok {
+		return opt, errors.New("未知模型服务商，请运行 model presets 查看内置选项")
+	}
+	local := config.IsLocalProvider(opt.provider)
+	if !local && (opt.base != "" || opt.keyEnv != "") {
+		return opt, errors.New("自定义模型地址或凭据请使用 --provider compatible")
+	}
+	if op != "list" && strings.TrimSpace(opt.model) == "" {
+		opt.model = preset.Model
+	}
+	switch opt.provider {
+	case "google":
+		opt.provider = "gemini"
+		return opt, nil
+	case "deepseek", "anthropic", "openrouter", "xai", "ollama":
+		return opt, nil
+	case "openai", "lmstudio", "llamacpp":
+		if op == "list" {
+			return opt, nil
+		}
+	}
+	if !local {
+		opt.keyEnv = strings.ToUpper(opt.provider) + "_API_KEY"
+		if opt.provider == "qwen" {
+			opt.keyEnv = "DASHSCOPE_API_KEY"
+		}
+	}
+	if opt.base == "" {
+		opt.base = preset.APIURL
+	}
+	if local {
+		cfg := config.Config{Provider: opt.provider, ApiURL: opt.base}
+		config.ApplyProviderDefaults(&cfg)
+		opt.base = strings.TrimSuffix(cfg.ApiURL, "/chat/completions")
+	}
+	opt.provider = "compatible"
+	return opt, nil
 }
 
 type modelApplicationOptions struct {
@@ -247,11 +324,23 @@ func runSettingsRequest(ctx context.Context, provider, base, keyEnv, model, inpu
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	instruction := SettingsIntentPrompt + BuiltinPrivacyActionsPrompt() + "\n当前入口 model settings 仅处理智能脱敏开关和规则。其他设置请求使用 unsupported。"
-	opt := modelservice.AskOptions{Model: model, Prompt: text, Instruction: instruction}
+	profile := config.Config{Provider: provider, ApiURL: base, ApiKey: key, ModelName: model}
+	masked, redactor, err := MaskSettingsUtterance(profile, text, ctx)
+	if err != nil {
+		return err
+	}
+	if redactor != nil {
+		instruction += "\n" + redactor.PlaceholderInstruction()
+	}
+	opt := modelservice.AskOptions{Model: model, Prompt: masked, Instruction: instruction}
 	if provider == "deepseek" {
 		opt.Thinking = "off"
 	}
 	response, err := modelservice.AskProvider(ctx, provider, base, key, opt)
+	if err != nil {
+		return err
+	}
+	response, err = RestoreSettingsReply(response, redactor)
 	if err != nil {
 		return err
 	}

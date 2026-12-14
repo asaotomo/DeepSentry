@@ -8,16 +8,19 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // Windows and minimal containers may not ship an IANA database.
 	"unicode/utf8"
 )
 
 var (
 	relativeAfterRE = regexp.MustCompile(`(?i)(\d+)\s*(分钟|分|小时|时|天|日)\s*后`)
 	clockColonRE    = regexp.MustCompile(`(凌晨|早上|上午|中午|下午|晚上|今晚)?\s*(\d{1,2})[:：]\s*(\d{2})`)
-	clockPointRE    = regexp.MustCompile(`(凌晨|早上|上午|中午|下午|晚上|今晚)?\s*(\d{1,2})[点时]\s*(\d{1,2})?\s*(?:分)?`)
+	clockPointRE    = regexp.MustCompile(`(凌晨|早上|上午|中午|下午|晚上|今晚)?\s*(\d{1,2})[点时]\s*(\d{1,2}|半|一刻|三刻)?\s*(?:分)?`)
 	markerClockRE   = regexp.MustCompile(`(凌晨|早上|上午|中午|下午|晚上|今晚)\s*(\d{1,2})(?:\s*(\d{1,2})\s*分)?`)
 	ymdRE           = regexp.MustCompile(`(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?`)
 	mdRE            = regexp.MustCompile(`(\d{1,2})月(\d{1,2})[日号]?`)
+	weekdayRE       = regexp.MustCompile(`(?:周|星期|礼拜)([日一二三四五六天])`)
+	weekPrefixRE    = regexp.MustCompile(`(上上|上|本|这|下下|下)个?(?:周|星期|礼拜)`)
 	intervalRE      = regexp.MustCompile(`每(?:隔)?\s*(\d+)\s*(分钟|分|小时|时|天|日)`)
 	ipPortRE        = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b`)
 )
@@ -75,7 +78,7 @@ func PlanTask(input PlanInput, now time.Time) (Plan, error) {
 	}
 	task.AllowBatch = input.AllowBatch
 	task.ReplySession = strings.TrimSpace(input.ReplySession)
-	if text, ok := directChatReply(Task{Prompt: task.Prompt, ReplyText: input.ReplyText}); ok {
+	if text, ok := directChatReply(Task{Kind: task.Kind, Prompt: task.Prompt, ReplyText: input.ReplyText}); ok {
 		task.ReplyText = text
 	}
 	if input.TimeoutSec != "" {
@@ -113,11 +116,29 @@ func PlanTask(input PlanInput, now time.Time) (Plan, error) {
 		task.RunAt = now.Add(time.Duration(task.IntervalSec) * time.Second)
 		notes = append(notes, fmt.Sprintf("已按周期 %d 秒安排，首次执行在一个周期后", task.IntervalSec))
 	case strings.TrimSpace(input.RunAt) != "":
+		if task.Repeat == RepeatWeekly {
+			if day := inferWeekday(input.RunAt); day >= 0 {
+				if weekday >= 0 && day != weekday {
+					return Plan{}, fmt.Errorf("run_at 与 repeat 的星期不一致")
+				}
+				weekday = day
+			}
+			task.Weekday = weekday
+			if weekday < 0 {
+				task.Weekday = int(now.Weekday())
+			}
+		}
 		runAt, timeNotes, err := parseRunTime(input.RunAt, now, loc, task.Repeat, task.Weekday, task.IntervalSec)
 		if err != nil {
 			return Plan{}, err
 		}
 		task.RunAt = runAt
+		if task.Repeat == RepeatWeekly {
+			task.Weekday = int(runAt.Weekday())
+			if weekday >= 0 && task.Weekday != weekday {
+				return Plan{}, fmt.Errorf("run_at 与 repeat 的星期不一致")
+			}
+		}
 		notes = append(notes, timeNotes...)
 	default:
 		return Plan{}, fmt.Errorf("不会从任务正文猜测执行时间。周期请提供 interval_sec（每分钟=60），单次或定点请提供 run_at")
@@ -172,16 +193,19 @@ func parseRunTime(raw string, now time.Time, loc *time.Location, repeat string, 
 		return now.Add(30 * time.Minute), []string{"已识别相对时间: 半小时后"}, nil
 	}
 	if m := relativeAfterRE.FindStringSubmatch(raw); len(m) == 3 {
-		n, _ := strconv.Atoi(m[1])
-		if n <= 0 {
-			return time.Time{}, nil, fmt.Errorf("相对时间必须大于 0")
+		n, err := strconv.Atoi(m[1])
+		unit := durationForUnit(1, m[2])
+		if err != nil || n <= 0 || int64(n) > (1<<63-1)/int64(unit) {
+			return time.Time{}, nil, fmt.Errorf("相对时间超出有效范围")
 		}
-		d := durationForUnit(n, m[2])
+		d := time.Duration(n) * unit
 		return now.Add(d), []string{"已识别相对时间: " + m[0]}, nil
 	}
 
 	date := dateFromWords(raw, now)
 	explicitDate := containsAny(raw, "今天", "今晚", "明天", "后天")
+	dayInText := inferWeekday(raw)
+	yearOmitted := false
 	if ymd := ymdRE.FindStringSubmatch(raw); len(ymd) == 4 {
 		y, _ := strconv.Atoi(ymd[1])
 		mon, _ := strconv.Atoi(ymd[2])
@@ -198,27 +222,45 @@ func parseRunTime(raw string, now time.Time, loc *time.Location, repeat string, 
 		if int(date.Month()) != mon || date.Day() != day {
 			return time.Time{}, nil, fmt.Errorf("无效日期: %s", md[0])
 		}
-		if date.Before(now) {
-			date = date.AddDate(1, 0, 0)
-		}
+		yearOmitted = true
 		explicitDate = true
-	} else if repeat == RepeatWeekly {
+	} else if !explicitDate && dayInText >= 0 {
+		date = nextWeekday(now, dayInText)
+		if m := weekPrefixRE.FindStringSubmatch(raw); m != nil {
+			// Chinese calendar weeks start on Monday. "下周五" must skip
+			// this Friday even when it is still in the future.
+			weeks := map[string]int{"上上": -2, "上": -1, "本": 0, "这": 0, "下": 1, "下下": 2}[m[1]]
+			delta := weeks*7 + (dayInText+6)%7 - (int(now.Weekday())+6)%7
+			date = now.AddDate(0, 0, delta)
+			explicitDate = true
+		}
+	} else if repeat == RepeatWeekly && !explicitDate {
 		date = nextWeekday(now, weekday)
 	}
 
 	hour, minute, ok := extractClock(raw)
-	if !ok && repeat == RepeatInterval && intervalSec > 0 {
-		return now.Add(time.Duration(intervalSec) * time.Second), []string{"首次执行在一个周期后；后续保持周期"}, nil
-	}
 	if !ok {
 		return time.Time{}, nil, fmt.Errorf("无法识别执行时间。周期请给 interval_sec（每分钟=60）或 repeat=interval；单次请给 run_at，例如 2026-06-27 09:00 或 10分钟后")
 	}
 	runAt := time.Date(date.Year(), date.Month(), date.Day(), hour, minute, 0, 0, loc)
+	if yearOmitted && !runAt.After(now) {
+		runAt = runAt.AddDate(1, 0, 0)
+	}
+	if runAt.Month() != date.Month() || runAt.Day() != date.Day() || runAt.Hour() != hour || runAt.Minute() != minute {
+		return time.Time{}, nil, fmt.Errorf("执行时间在指定时区不存在: %s", raw)
+	}
+	if dayInText >= 0 && int(runAt.Weekday()) != dayInText {
+		return time.Time{}, nil, fmt.Errorf("日期与指定的星期不一致: %s", raw)
+	}
 	if !runAt.After(now) {
 		if repeat == RepeatOnce && explicitDate {
 			return time.Time{}, nil, fmt.Errorf("执行时间已过去: %s", runAt.Format(time.RFC3339))
 		}
-		runAt = advanceRepeat(runAt, now, repeat, intervalSec)
+		if dayInText >= 0 && !explicitDate {
+			runAt = advanceRepeat(runAt, now, RepeatWeekly, 0)
+		} else {
+			runAt = advanceRepeat(runAt, now, repeat, intervalSec)
+		}
 	}
 	if !runAt.After(now) {
 		runAt = runAt.AddDate(0, 0, 1)
@@ -227,8 +269,10 @@ func parseRunTime(raw string, now time.Time, loc *time.Location, repeat string, 
 }
 
 func parseAbsolute(raw string, loc *time.Location) (time.Time, bool) {
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.In(loc), true
+	}
 	layouts := []string{
-		time.RFC3339,
 		"2006-01-02 15:04:05",
 		"2006-01-02 15:04",
 		"2006/01/02 15:04:05",
@@ -237,8 +281,9 @@ func parseAbsolute(raw string, loc *time.Location) (time.Time, bool) {
 		"2006/1/2 15:04",
 	}
 	for _, layout := range layouts {
-		if t, err := time.ParseInLocation(layout, raw, loc); err == nil {
-			return t, true
+		if wall, err := time.Parse(layout, raw); err == nil {
+			t := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), wall.Second(), wall.Nanosecond(), loc)
+			return t, t.Day() == wall.Day() && t.Hour() == wall.Hour() && t.Minute() == wall.Minute()
 		}
 	}
 	return time.Time{}, false
@@ -281,10 +326,19 @@ func extractClock(raw string) (int, int, bool) {
 		hour, _ := strconv.Atoi(m.parts[2])
 		minute := 0
 		if len(m.parts) > 3 && strings.TrimSpace(m.parts[3]) != "" {
-			minute, _ = strconv.Atoi(m.parts[3])
+			switch m.parts[3] {
+			case "一刻":
+				minute = 15
+			case "半":
+				minute = 30
+			case "三刻":
+				minute = 45
+			default:
+				minute, _ = strconv.Atoi(m.parts[3])
+			}
 		}
 		if hour > 23 || minute > 59 {
-			continue
+			return 0, 0, false
 		}
 		switch marker {
 		case "下午", "晚上", "今晚":
@@ -335,29 +389,27 @@ func parseRepeat(raw string) (string, int, int, error) {
 	case RepeatDaily, "day", "每天", "每日":
 		return RepeatDaily, 0, 0, nil
 	case RepeatWeekly, "week", "每周":
-		return RepeatWeekly, inferWeekday(raw), 0, nil
+		return RepeatWeekly, -1, 0, nil
 	}
-	if strings.HasPrefix(lower, "interval:") {
-		sec, _ := strconv.Atoi(strings.TrimPrefix(lower, "interval:"))
-		if sec > 0 {
-			return RepeatInterval, 0, sec, nil
-		}
+	if day := inferWeekday(raw); day >= 0 && raw == "每"+weekdayRE.FindString(raw) {
+		return RepeatWeekly, day, 0, nil
 	}
 	if m := intervalRE.FindStringSubmatch(raw); len(m) == 3 && strings.TrimSpace(m[0]) == strings.TrimSpace(raw) {
-		n, _ := strconv.Atoi(m[1])
-		return RepeatInterval, 0, int(durationForUnit(n, m[2]).Seconds()), nil
+		n, err := strconv.Atoi(m[1])
+		unit := int(durationForUnit(1, m[2]) / time.Second)
+		if err != nil || n < 1 || n > maxIntervalSec/unit {
+			return "", 0, 0, fmt.Errorf("周期必须在 60 秒到 7 天之间")
+		}
+		return RepeatInterval, 0, n * unit, nil
 	}
 	return "", 0, 0, fmt.Errorf("repeat 无法识别。请用 once、daily、weekly、interval，或直接提供 interval_sec")
 }
 
 func inferWeekday(text string) int {
-	mapper := map[string]int{"日": 0, "天": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
-	for ch, day := range mapper {
-		if strings.Contains(text, "周"+ch) || strings.Contains(text, "星期"+ch) || strings.Contains(text, "礼拜"+ch) {
-			return day
-		}
+	if match := weekdayRE.FindStringSubmatch(text); match != nil {
+		return map[string]int{"日": 0, "天": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}[match[1]]
 	}
-	return int(time.Now().Weekday())
+	return -1
 }
 
 func nextWeekday(now time.Time, weekday int) time.Time {
@@ -367,22 +419,36 @@ func nextWeekday(now time.Time, weekday int) time.Time {
 }
 
 func advanceRepeat(t, now time.Time, repeat string, intervalSec int) time.Time {
+	if t.After(now) {
+		return t
+	}
 	switch repeat {
-	case RepeatDaily:
-		for !t.After(now) {
-			t = t.AddDate(0, 0, 1)
+	case RepeatDaily, RepeatWeekly:
+		// Jump to the current calendar date. Skip a nonexistent local time
+		// during spring-forward instead of shifting every future occurrence.
+		local := now.In(t.Location())
+		days, step := 0, 1
+		if repeat == RepeatWeekly {
+			days, step = (int(t.Weekday())-int(local.Weekday())+7)%7, 7
 		}
-	case RepeatWeekly:
-		for !t.After(now) {
-			t = t.AddDate(0, 0, 7)
+		for ; ; days += step {
+			next := time.Date(local.Year(), local.Month(), local.Day()+days, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), t.Location())
+			if next.After(now) && next.Hour() == t.Hour() && next.Minute() == t.Minute() {
+				return next
+			}
 		}
 	case RepeatInterval:
-		if intervalSec <= 0 {
+		if intervalSec <= 0 || intervalSec > maxIntervalSec {
 			intervalSec = 3600
 		}
-		for !t.After(now) {
-			t = t.Add(time.Duration(intervalSec) * time.Second)
+		// Sub saturates for a very old persisted date. Skip all missed
+		// intervals in one step while retaining the original subsecond phase.
+		elapsed := now.Unix() - t.Unix()
+		if now.Nanosecond() < t.Nanosecond() {
+			elapsed--
 		}
+		period := int64(intervalSec)
+		return time.Unix(t.Unix()+(elapsed/period+1)*period, int64(t.Nanosecond())).In(t.Location())
 	}
 	return t
 }
@@ -510,7 +576,10 @@ func firstNonEmpty(vals ...string) string {
 }
 
 func normalizeDelayWords(s string) string {
-	return strings.NewReplacer("两小时后", "2小时后", "两个小时后", "2小时后", "一小时后", "1小时后", "一个小时后", "1小时后").Replace(s)
+	return strings.NewReplacer(
+		"两小时后", "2小时后", "两个小时后", "2小时后", "一小时后", "1小时后", "一个小时后", "1小时后",
+		"明早", "明天早上", "明晚", "明天晚上",
+	).Replace(s)
 }
 
 const (
@@ -558,25 +627,23 @@ func ParseIntervalSpec(raw string) (int, error) {
 	if m == nil {
 		return 0, fmt.Errorf("无法识别周期 %q，例如 60、1m、30m、1h、每分钟", raw)
 	}
-	n, _ := strconv.Atoi(m[1])
-	if n <= 0 {
-		return 0, fmt.Errorf("周期必须大于 0")
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n <= 0 || n > maxIntervalSec {
+		return 0, fmt.Errorf("周期必须在 60 秒到 7 天之间")
 	}
-	sec := n
+	var sec = int64(n)
 	switch strings.ToLower(m[2]) {
-	case "", "s", "sec", "secs":
-		sec = n
 	case "m", "min", "mins":
-		sec = n * 60
+		sec *= 60
 	case "h", "hr", "hour":
-		sec = n * 3600
+		sec *= 3600
 	case "d", "day":
-		sec = n * 86400
+		sec *= 86400
 	}
 	if sec < minIntervalSec || sec > maxIntervalSec {
 		return 0, fmt.Errorf("周期必须在 60 秒到 7 天之间，当前 %d 秒", sec)
 	}
-	return sec, nil
+	return int(sec), nil
 }
 
 func UnattendedPromptRisk(prompt string) string {

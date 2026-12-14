@@ -33,6 +33,7 @@ const credentialValue = `("(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|(?:\\.|[
 const credentialName = `(?:password|passwd|pwd|passphrase|(?:api|access|refresh|session|private|client|secret|signing|auth)[_-]?(?:key|token|secret)|token|secret|secret[_-]?id|snmp[_-]?community|community[_-]?string|client[_-]?assertion)`
 
 // #nosec G101 -- Regex for optional parenthesized field annotations, not a credential.
+const credentialAssignment = `(?:改成|改为|换成|换为|设为|设置为|更新为|[:：=是为])`
 const credentialAnnotation = `(?:[\t ]*[（(][^（）()\r\n]{1,96}[）)])?`
 const devicePrompt = `(?:[^\t >#\r\n]{1,120}[>#][\t ]*|\[[^\]\r\n]{1,120}\][\t ]*)?`
 const deviceCredentialTail = `([^\t \r\n][^\r\n]*?)[\t ]*\r?$` // #nosec G101 -- Regular expression for redacting device configuration values.
@@ -44,7 +45,7 @@ var privacyPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`),
 	regexp.MustCompile(`(?mi)^[\t ]*(?:(?:proxy-)?authorization|(?:set-)?cookie)[\t ]*:[\t ]*([^\r\n]+)`),
 	regexp.MustCompile(`(?i)\b(?:bearer|basic)[\t ]+([A-Za-z0-9._~+/=-]{4,})`),
-	regexp.MustCompile(`(?i)(?:\b(?:[a-z][a-z0-9_.-]*[_.-])?` + credentialName + `\b["']?` + credentialAnnotation + `(?:\s*[:=]\s*|[\t ]+is[\t ]+)|(?:密码|口令|密钥)["']?` + credentialAnnotation + `\s*[:：=是为]\s*)` + credentialValue),
+	regexp.MustCompile(`(?i)(?:\b(?:[a-z][a-z0-9_.-]*[_.-])?` + credentialName + `\b["']?` + credentialAnnotation + `(?:\s*` + credentialAssignment + `\s*|[\t ]+is[\t ]+)|(?:密码|口令|密钥|\bapi[\t ]+key\b)["']?` + credentialAnnotation + `\s*` + credentialAssignment + `\s*)` + credentialValue),
 	// "username lab" is a configuration assignment. Bare "user" and "account"
 	// are ordinary English words, so they only count with ":", "=" or "is".
 	regexp.MustCompile(`(?i)(?:\busername\b["']?` + credentialAnnotation + `(?:\s*[:=]\s*|[\t ]+(?:is[\t ]+)?)|\b(?:user|account)\b["']?` + credentialAnnotation + `(?:\s*[:=]\s*|[\t ]+is[\t ]+)|\blogin\b["']?` + credentialAnnotation + `\s*[:=]\s*|(?:账号|帐户|账户|用户名)["']?` + credentialAnnotation + `(?:\s*[:：=是]\s*|[\t ]+))` + credentialValue),

@@ -1,8 +1,8 @@
 package scheduler
 
 import (
-	"crypto/sha256"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -185,6 +185,18 @@ func (s *Store) Edit(query string, edit TaskEdit, now time.Time) (Task, error) {
 					return fmt.Errorf("拒绝修改: %s", reason)
 				}
 			}
+			if _, wasReply := directChatReply(*task); wasReply {
+				// Editing the displayed prompt must also edit the delivered
+				// reminder. Keep it a reply even if its new text has no cue.
+				text, ok := directChatReply(Task{Prompt: prompt})
+				if !ok {
+					text = prompt
+				}
+				if utf8.RuneCountInString(text) > maxReplyRunes {
+					return fmt.Errorf("聊天提醒不能超过 %d 字", maxReplyRunes)
+				}
+				task.ReplyText = text
+			}
 			task.Prompt = prompt
 			if edit.Name == nil {
 				task.Name = shortName(prompt, 28)
@@ -218,7 +230,10 @@ func (s *Store) Edit(query string, edit TaskEdit, now time.Time) (Task, error) {
 			task.Notify = normalizeNotify(*edit.Notify)
 		}
 		if task.Status == StatusRunning {
-			task.Status = StatusEnabled
+			// We own the run lock, so the previous run ended unexpectedly.
+			// A metadata edit must never authorize replay of that attempt.
+			task.Status = StatusDisabled
+			task.LastResult = interruptedRunMessage
 		}
 		task.UpdatedAt = now
 		return nil
@@ -259,10 +274,6 @@ func (s *Store) Reset(query string, now time.Time) (Task, error) {
 }
 
 func (s *Store) mutate(id string, fn func(*Task) error) (Task, error) {
-	storeFileMu.Lock()
-	defer storeFileMu.Unlock()
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	release, err := s.lockStore()
 	if err != nil {
 		return Task{}, err
@@ -288,8 +299,7 @@ func (s *Store) mutate(id string, fn func(*Task) error) (Task, error) {
 }
 
 func holdTaskRun(storePath, id string) (func(), error) {
-	sum := sha256.Sum256([]byte(id))
-	release, ok, err := acquireRunLock(fmt.Sprintf("%s.%x", storePath, sum[:8]), time.Now())
+	release, ok, err := acquireTaskRunLock(storePath, id)
 	if err != nil {
 		return nil, err
 	}
@@ -336,8 +346,8 @@ func parseEdit(rest string) (string, TaskEdit, error) {
 			}
 			edit.IntervalSec = &sec
 		case "timeout", "timeout_sec", "时限":
-			var n int
-			if _, err := fmt.Sscan(val, &n); err != nil || n < 1 || n > maxIntervalSec {
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 1 || n > maxIntervalSec {
 				return "", TaskEdit{}, fmt.Errorf("timeout 必须是 1..604800 秒")
 			}
 			edit.TimeoutSec = &n
@@ -408,6 +418,9 @@ func formatTaskDetail(task Task) string {
 	}
 	fmt.Fprintf(&b, "通知: %s\n", task.Notify)
 	fmt.Fprintf(&b, "任务:\n%s\n", task.Prompt)
+	if task.ReplyText != "" {
+		fmt.Fprintf(&b, "提醒原文: %s\n", task.ReplyText)
+	}
 	if task.LastResult != "" {
 		fmt.Fprintf(&b, "上次结果: %s\n", shortName(task.LastResult, 400))
 	}

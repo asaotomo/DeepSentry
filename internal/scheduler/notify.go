@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -18,6 +19,10 @@ import (
 )
 
 func SendDingTalkMarkdown(webhook, secret, title, markdown string) error {
+	return sendDingTalkMarkdown(context.Background(), webhook, secret, title, markdown)
+}
+
+func sendDingTalkMarkdown(ctx context.Context, webhook, secret, title, markdown string) error {
 	webhook = strings.TrimSpace(webhook)
 	if webhook == "" {
 		return fmt.Errorf("dingtalk_webhook 未配置")
@@ -32,7 +37,7 @@ func SendDingTalkMarkdown(webhook, secret, title, markdown string) error {
 	if strings.TrimSpace(secret) != "" {
 		signed, err := signDingTalkURL(webhook, secret, time.Now())
 		if err != nil {
-			return err
+			return fmt.Errorf("钉钉通知地址无效")
 		}
 		target = signed
 	}
@@ -43,25 +48,14 @@ func SendDingTalkMarkdown(webhook, secret, title, markdown string) error {
 			"text":  markdown,
 		},
 	}
-	data, _ := json.Marshal(body)
-	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := config.HTTPClient(12 * time.Second).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("钉钉返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	return nil
+	return postNotification(ctx, "钉钉", target, body, 12*time.Second, nil, "errcode")
 }
 
 func SendFeishuMarkdown(webhook, secret, title, markdown string) error {
+	return sendFeishuMarkdown(context.Background(), webhook, secret, title, markdown)
+}
+
+func sendFeishuMarkdown(ctx context.Context, webhook, secret, title, markdown string) error {
 	webhook = strings.TrimSpace(webhook)
 	if webhook == "" {
 		return fmt.Errorf("feishu_webhook 未配置")
@@ -82,28 +76,14 @@ func SendFeishuMarkdown(webhook, secret, title, markdown string) error {
 		body["timestamp"] = ts
 		body["sign"] = signFeishu(secret, ts)
 	}
-	data, _ := json.Marshal(body)
-	req, err := http.NewRequest(http.MethodPost, webhook, bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := config.HTTPClient(12 * time.Second).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("飞书返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	if len(raw) > 0 && !feishuResponseOK(raw) {
-		return fmt.Errorf("飞书返回异常: %s", strings.TrimSpace(string(raw)))
-	}
-	return nil
+	return postNotification(ctx, "飞书", webhook, body, 12*time.Second, nil, "code", "StatusCode")
 }
 
 func SendEmailGatewayMarkdown(gatewayURL, token, headerName, to, from, subject, markdown string) error {
+	return sendEmailGatewayMarkdown(context.Background(), gatewayURL, token, headerName, to, from, subject, markdown)
+}
+
+func sendEmailGatewayMarkdown(ctx context.Context, gatewayURL, token, headerName, to, from, subject, markdown string) error {
 	gatewayURL = strings.TrimSpace(gatewayURL)
 	if gatewayURL == "" {
 		return fmt.Errorf("email_gateway_url 未配置")
@@ -126,21 +106,45 @@ func SendEmailGatewayMarkdown(gatewayURL, token, headerName, to, from, subject, 
 		"text":     markdownToText(markdown),
 		"source":   "DeepSentry",
 	}
-	data, _ := json.Marshal(body)
-	req, err := http.NewRequest(http.MethodPost, gatewayURL, bytes.NewReader(data))
+	return postNotification(ctx, "邮件网关", gatewayURL, body, 15*time.Second, func(req *http.Request) {
+		applyGatewayAuth(req, token, headerName)
+	})
+}
+
+func postNotification(ctx context.Context, label, target string, body map[string]any, timeout time.Duration, prepare func(*http.Request), statusFields ...string) error {
+	data, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	applyGatewayAuth(req, token, headerName)
-	resp, err := config.HTTPClient(15 * time.Second).Do(req)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(data))
 	if err != nil {
+		return fmt.Errorf("%s通知地址无效", label)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if prepare != nil {
+		prepare(req)
+	}
+	resp, err := config.HTTPClient(timeout).Do(req)
+	if err != nil {
+		// Transport errors include the full webhook URL. Do not persist it in LastResult.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if u, ok := err.(*url.Error); ok {
+			return u.Err
+		}
 		return err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("邮件网关返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return fmt.Errorf("%s返回 HTTP %d", label, resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return err
+	}
+	if len(statusFields) > 0 && !notificationResponseOK(raw, statusFields) {
+		return fmt.Errorf("%s返回业务错误，请检查通知配置", label)
 	}
 	return nil
 }
@@ -168,12 +172,12 @@ func signFeishu(secret, timestamp string) string {
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func feishuResponseOK(raw []byte) bool {
+func notificationResponseOK(raw []byte, statusFields []string) bool {
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return true
 	}
-	for _, key := range []string{"code", "StatusCode"} {
+	for _, key := range statusFields {
 		if v, ok := obj[key]; ok {
 			switch x := v.(type) {
 			case float64:

@@ -4,10 +4,33 @@ package executor
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 )
+
+func localShellCommand(ctx context.Context, command string) *exec.Cmd {
+	if _, _, ok := splitPowerShellLauncher(command); ok {
+		shell, script := parsePowerShellCommand(command)
+		if strings.HasPrefix(strings.ToLower(script), "-encodedcommand ") {
+			return exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", strings.TrimSpace(script[len("-encodedcommand "):]))
+		}
+		return exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-Command", script)
+	}
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = `C:\Windows`
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(root, "System32", "cmd.exe"))
+	// cmd.exe does not use CommandLineToArgvW escaping. /s /c removes one
+	// outer pair of quotes, leaving the user's inner quotes and paths intact.
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /s /c "` + command + `"`}
+	return cmd
+}
 
 func configureCommandProcessGroup(_ *exec.Cmd) {}
 

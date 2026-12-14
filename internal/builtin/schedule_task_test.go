@@ -1,12 +1,27 @@
 package builtin
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"ai-edr/internal/config"
 	"ai-edr/internal/scheduler"
 )
+
+func TestScheduleTaskCancelledBeforeMutation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	oldStore := config.GlobalConfig.SchedulerStore
+	config.GlobalConfig.SchedulerStore = t.TempDir() + "/tasks.json"
+	defer func() { config.GlobalConfig.SchedulerStore = oldStore }()
+	for _, action := range []string{"add", "run_due", "edit", "reset", "pause", "resume", "remove"} {
+		if _, err := ScheduleTask(Runtime{Context: ctx}, map[string]string{"action": action}); !errors.Is(err, context.Canceled) {
+			t.Errorf("action %s: got %v, want cancelled", action, err)
+		}
+	}
+}
 
 func TestScheduleTaskPlan(t *testing.T) {
 	oldStore := config.GlobalConfig.SchedulerStore

@@ -4,23 +4,19 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
 	"time"
-	"unicode/utf16"
 )
 
-// errWinHelperUnavailable means the persistent helper could not carry the
-// request (never started, or its stream broke before we wrote anything). The
-// caller may safely cold-start a single-shot helper. It is deliberately distinct
-// from a helper-reported action error, which must surface instead of retrying.
+// errWinHelperUnavailable permits a single-shot fallback. Once an input may
+// have reached the helper we must never return this error for that input.
 var errWinHelperUnavailable = errors.New("windows desktop helper unavailable")
 
 func windowsPowerShell() string {
@@ -31,13 +27,15 @@ func windowsPowerShell() string {
 	return filepath.Join(root, `System32\WindowsPowerShell\v1.0\powershell.exe`)
 }
 
-func windowsEncodedCommand() string {
-	encoded := utf16.Encode([]rune(windowsScript))
-	raw := make([]byte, len(encoded)*2)
-	for i, c := range encoded {
-		binary.LittleEndian.PutUint16(raw[i*2:], c)
+func windowsHelperArgs(persistent bool) []string {
+	// UTF-16 + Base64 pushes this script beyond CreateProcessW's 32767
+	// character limit. Pass the fixed script as a single argument directly
+	// to PowerShell. Request data always travels separately over stdin.
+	mode := "$script:serveDesktop = $false\n"
+	if persistent {
+		mode = "$script:serveDesktop = $true\n"
 	}
-	return base64.StdEncoding.EncodeToString(raw)
+	return []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", mode + windowsScript}
 }
 
 // newWinHelperCmd builds the persistent PowerShell command. A background context
@@ -45,9 +43,7 @@ func windowsEncodedCommand() string {
 // auto-killing the process; teardown is manual. It is a package variable so
 // tests can substitute a cross-platform stub.
 var newWinHelperCmd = func() *exec.Cmd {
-	cmd := exec.CommandContext(context.Background(), windowsPowerShell(), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", windowsEncodedCommand())
-	cmd.Env = append(os.Environ(), "DEEPSENTRY_DESKTOP_SERVE=1")
-	return cmd
+	return exec.CommandContext(context.Background(), windowsPowerShell(), windowsHelperArgs(true)...)
 }
 
 // winHelper keeps one PowerShell process alive so Add-Type and DPI setup run
@@ -57,7 +53,7 @@ type winHelper struct {
 	mu    sync.Mutex
 	cmd   *exec.Cmd
 	stdin io.WriteCloser
-	lines chan []byte
+	lines *bufio.Scanner
 }
 
 var winPersistent = &winHelper{}
@@ -71,25 +67,15 @@ func (h *winHelper) startLocked() error {
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdin.Close()
 		return err
 	}
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	lines := make(chan []byte, 4)
-	go func() {
-		defer close(lines)
-		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-		for sc.Scan() {
-			b := bytes.TrimSpace(sc.Bytes())
-			if len(b) == 0 {
-				continue
-			}
-			lines <- append([]byte(nil), b...)
-		}
-	}()
+	lines := bufio.NewScanner(stdout)
+	lines.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	h.cmd = cmd
 	h.stdin = stdin
 	h.lines = lines
@@ -121,53 +107,78 @@ func (h *winHelper) call(ctx context.Context, input []byte, idempotent bool) ([]
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if h.cmd == nil {
 		if err := h.startLocked(); err != nil {
 			h.stopLocked()
 			return nil, errWinHelperUnavailable
 		}
 	}
-	line := append(bytes.TrimRight(input, "\r\n"), '\n')
-	if _, err := h.stdin.Write(line); err != nil {
-		h.stopLocked()
-		return nil, errWinHelperUnavailable
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	timer := time.NewTimer(20 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
+	// Bound both directions. In particular, a large Unicode request can
+	// block on a full stdin pipe before we even start waiting for a reply.
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	process := h.cmd.Process
+	stopKill := context.AfterFunc(callCtx, func() { _ = process.Kill() })
+	n, raw, err := h.exchange(input)
+	if !stopKill() {
+		err = callCtx.Err()
+	}
+	if err != nil {
 		h.stopLocked()
-		return nil, ctx.Err()
-	case <-timer.C:
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if idempotent || n == 0 {
+			return nil, errWinHelperUnavailable
+		}
+		return nil, fmt.Errorf("windows desktop helper lost input receipt: %w", err)
+	}
+	var resp struct {
+		OK    *bool           `json:"ok"`
+		Error string          `json:"error"`
+		Data  json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(raw, &resp) != nil || resp.OK == nil {
 		h.stopLocked()
 		if idempotent {
 			return nil, errWinHelperUnavailable
 		}
-		return nil, errors.New("windows desktop helper timed out")
-	case raw, ok := <-h.lines:
-		if !ok {
-			h.stopLocked()
-			return nil, errWinHelperUnavailable
-		}
-		var resp struct {
-			OK    bool            `json:"ok"`
-			Error string          `json:"error"`
-			Data  json.RawMessage `json:"data"`
-		}
-		if json.Unmarshal(raw, &resp) != nil {
-			h.stopLocked()
-			return nil, errWinHelperUnavailable
-		}
-		if !resp.OK {
-			msg := resp.Error
-			if msg == "" {
-				msg = "windows desktop helper error"
-			}
-			return nil, errors.New(msg)
-		}
-		if len(resp.Data) == 0 || string(resp.Data) == "null" {
-			return nil, nil
-		}
-		return resp.Data, nil
+		return nil, errors.New("windows desktop helper returned an invalid input receipt")
 	}
+	if !*resp.OK {
+		if resp.Error == "" {
+			resp.Error = "windows desktop helper error"
+		}
+		return nil, errors.New(resp.Error)
+	}
+	if string(resp.Data) == "null" {
+		return nil, nil
+	}
+	return resp.Data, nil
+}
+
+func (h *winHelper) exchange(input []byte) (int, []byte, error) {
+	line := append(bytes.TrimRight(input, "\r\n"), '\n')
+	n, err := h.stdin.Write(line)
+	if err != nil {
+		return n, nil, err
+	}
+	if n != len(line) {
+		return n, nil, io.ErrShortWrite
+	}
+	for h.lines.Scan() {
+		if raw := bytes.TrimSpace(h.lines.Bytes()); len(raw) != 0 {
+			return n, raw, nil
+		}
+	}
+	if err := h.lines.Err(); err != nil {
+		return n, nil, err
+	}
+	return n, nil, io.ErrUnexpectedEOF
 }

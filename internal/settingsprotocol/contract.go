@@ -15,7 +15,9 @@ const privacyRuleActionsPrompt = `脱敏引擎通过 config_patch 配置：priva
 {"action":"set_pattern_label","pattern_rule":{"name":"原话中的已有格式规则名称","label":"原话中的新标签"}} 只修改已有格式规则的替代标签，省略 pattern 和 sample。名称和标签逐字复制，去掉作为标点的外层引号。
 {"action":"clear_pattern_label","pattern_rule":{"name":"原话中的已有格式规则名称"}} 让已有格式规则恢复使用普通随机占位符，保留规则。省略其他字段。`
 
-const commonSettingsActionsPrompt = `{"action":"privacy_on"} 开启智能脱敏
+const commonSettingsActionsPrompt = `{"action":"config_get","paths":["max_steps","execution_budget.max_steps"]} 只读查询一个或多个配置文件字段。问保存值、只看不改、没有专门状态动作时使用，paths 用真实叶子路径，不请求凭据原文。
+{"action":"config_preview","changes":{"history_budget_tokens":32768}} 用户明确只要预览或校验配置改动时使用，不保存、不连接。
+{"action":"privacy_on"} 开启智能脱敏
 {"action":"privacy_off"} 关闭智能脱敏
 {"action":"privacy_status"} 查询智能脱敏状态和规则数量
 {"action":"privacy_rules_list"} 查看本机自定义规则和内置规则清单，含编号、分类和启用状态，只读取清单
@@ -43,13 +45,14 @@ const commonSettingsActionsPrompt = `{"action":"privacy_on"} 开启智能脱敏
 {"action":"set_context","context_tokens":32768} 为主模型设置上下文窗口。根据用户说的明确容量返回整数 token 数，例如 32K 返回 32768。按服务端自动检测时返回 0。缺少容量时使用 clarify。
 {"action":"set_output_budget","output_tokens":4096} 为主模型保存每次回答的 token 上限。明确要求自动选择时返回 0。比如「以后每次输出最多四千零九十六个 token」返回 4096。只要求本次回答简短时使用 unsupported。输出预算和上下文窗口各自独立。
 {"action":"set_vision","vision":"auto、enabled 或 disabled 中的一项"} 保留主模型，设置是否接受图像输入。按模型能力自动识别时使用 auto。一次性的图片分析请求使用 unsupported。
-{"action":"clarify"} 匹配多个设置、含义不清或缺少资料
+{"action":"clarify","question":"请说明缺少的目标或数值"} 有歧义或缺少必要值时，用一句具体问题询问。明确的多项设置统一用 config_patch，不要只做第一项。
 {"action":"unsupported"} 操作不在上述范围`
 
 const SettingsIntentSchema = `{
   "type":"object",
   "properties":{
-    "action":{"type":"string","enum":["config_patch","privacy_on","privacy_off","privacy_status","privacy_rules_list","remember_alias","forget_alias","set_alias_value","forget_alias_value","remember_pattern","forget_pattern","set_pattern_label","clear_pattern_label","install_common_rules","enable_builtin_rule","disable_builtin_rule","delete_builtin_rule","enable_builtin_category","disable_builtin_category","set_builtin_label","set_builtin_pattern","theme_status","set_theme","balance_status","balance_on","balance_off","set_balance_interval","deepseek_tools_on","deepseek_tools_off","deepseek_tools_status","thinking_status","set_thinking","llm_timeout_status","set_llm_timeout","model_status","refresh_model_catalog","mcp_status","console_status","console_profile_status","set_console_baud","console_open_saved","set_model","set_context","set_output_budget","set_vision","clarify","unsupported"]},
+    "action":{"type":"string","enum":["config_patch","config_get","config_preview","privacy_on","privacy_off","privacy_status","privacy_rules_list","remember_alias","forget_alias","set_alias_value","forget_alias_value","remember_pattern","forget_pattern","set_pattern_label","clear_pattern_label","install_common_rules","enable_builtin_rule","disable_builtin_rule","delete_builtin_rule","enable_builtin_category","disable_builtin_category","set_builtin_label","set_builtin_pattern","theme_status","set_theme","balance_status","balance_on","balance_off","set_balance_interval","deepseek_tools_on","deepseek_tools_off","deepseek_tools_status","thinking_status","set_thinking","llm_timeout_status","set_llm_timeout","model_status","refresh_model_catalog","mcp_status","console_status","console_profile_status","set_console_baud","console_open_saved","set_model","set_context","set_output_budget","set_vision","clarify","unsupported"]},
+    "paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},
     "changes":{"type":"object","additionalProperties":true},
     "activate":{"type":"boolean"},
     "question":{"type":"string"},

@@ -12,7 +12,6 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -437,16 +436,8 @@ func (f *FTPExecutor) downloadFile(remotePath, localPath string) (string, error)
 }
 
 func replaceDownloadedFile(src, dst string) error {
-	if err := os.Rename(src, dst); err == nil {
-		return nil
-	} else if runtime.GOOS != "windows" {
-		return err
-	}
-	// Windows cannot replace an existing destination atomically. Preserve the
-	// old destination unless the temporary file is complete and ready.
-	if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
-		return err
-	}
+	// Go uses MOVEFILE_REPLACE_EXISTING on Windows. Removing dst after
+	// a failed rename can destroy a good copy (or even an empty directory).
 	return os.Rename(src, dst)
 }
 

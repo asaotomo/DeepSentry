@@ -118,6 +118,7 @@ func (s *Service) sendChunk(ctx context.Context, c config.ChatChannel, m Message
 		_, err = s.request(ctx, "POST", "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id", token, map[string]string{"receive_id": m.Chat, "msg_type": "text", "content": string(content)})
 		return err
 	case "dingtalk":
+		m = s.latestReplyContext(c, m)
 		active := func() error {
 			token, err := s.dingToken(ctx, c)
 			if err != nil {
@@ -129,12 +130,8 @@ func (s *Service) sendChunk(ctx context.Context, c config.ChatChannel, m Message
 			return active()
 		}
 		_, err := s.request(ctx, "POST", m.ReplyURL, "", map[string]any{"msgtype": "text", "text": map[string]string{"content": text}})
-		// Some events omit sessionWebhookExpiredTime. When the webhook then
-		// fails, the application API is the only way the result still arrives.
-		if err != nil && m.ReplyExpires == 0 && c.AppID != "" && secret(c) != "" {
-			if fallbackErr := active(); fallbackErr == nil {
-				return nil
-			}
+		if m.ReplyExpires == 0 && c.AppID != "" && secret(c) != "" && definiteReplyRejection(err) {
+			return active()
 		}
 		return err
 	case "wecom":

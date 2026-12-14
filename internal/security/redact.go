@@ -14,13 +14,14 @@ import (
 const auditCredentialValue = `("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,}\]，；。]+)`
 
 var (
-	credentialKVPattern     = regexp.MustCompile(`(?i)(["']?(?:password|passwd|pwd|passphrase|token|secret|api[_-]?key|authorization|access[_-]?key|private[_-]?key|密码|口令|密钥)["']?(?:[\t ]*[（(][^（）()\r\n]{1,96}[）)])?(?:\s*[:：=是为]\s*|[\t ]+is[\t ]+))` + auditCredentialValue)
+	bareKeyPattern          = regexp.MustCompile(`\b(?:sk-|ghp_|github_pat_|glpat-|xox[baprs]-|sk_(?:live|test)_|npm_)[A-Za-z0-9_-]{12,}\b`)
+	credentialKVPattern     = regexp.MustCompile(`(?i)(["']?(?:password|passwd|pwd|passphrase|token|secret|api[ _-]?key|authorization|access[_-]?key|private[_-]?key|密码|口令|密钥)["']?(?:[\t ]*[（(][^（）()\r\n]{1,96}[）)])?(?:\s*(?:改成|改为|换成|换为|设为|设置为|更新为|[:：=是为])\s*|[\t ]+is[\t ]+))` + auditCredentialValue)
 	credentialFlagPattern   = regexp.MustCompile(`(?i)((?:--?(?:password|passwd|pass|token|secret|api-key)|sshpass\s+-p)\s+)` + auditCredentialValue)
 	credentialSpokenPattern = regexp.MustCompile(`(?i)((?:password|passwd|pwd|passphrase|密码|口令)[\t ]+)` + auditCredentialValue)
 	bearerPattern           = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
 	credentialURLPattern    = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^:/\s]+:)([^@\s/]+)(@)`)
 	privateKeyPattern       = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	sensitiveJSONKey        = regexp.MustCompile(`(?i)(password|passwd|pwd|passphrase|token|secret|api[_-]?key|authorization|access[_-]?key|private[_-]?key|密码|口令|密钥)`)
+	sensitiveJSONKey        = regexp.MustCompile(`(?i)(password|passwd|pwd|passphrase|token|secret|api[ _-]?key|authorization|access[_-]?key|private[_-]?key|密码|口令|密钥)`)
 )
 
 // RedactSensitiveText is the final egress guard for model history, reports,
@@ -66,6 +67,7 @@ func redactSensitiveTextWithSecrets(text string, secrets []string) string {
 	}
 	// Most checkpoint/tool-output strings contain no credential syntax. Avoid
 	// scanning every such string with five regular expressions.
+	text = bareKeyPattern.ReplaceAllString(text, "***")
 	lower := strings.ToLower(text)
 	if !strings.Contains(lower, "pass") && !strings.Contains(lower, "pwd") &&
 		!strings.Contains(lower, "token") && !strings.Contains(lower, "secret") &&
@@ -165,12 +167,10 @@ func configuredSecrets() []string {
 	for _, model := range cfg.Models {
 		values = append(values, model.APIKey)
 	}
-	for _, server := range cfg.MCPServerConfigs {
-		for key, value := range server.Env {
-			lower := strings.ToLower(key)
-			if strings.Contains(lower, "key") || strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") {
-				values = append(values, value)
-			}
+	values = append(values, cfg.AdditionalRedactionSecrets()...)
+	if proxy, err := config.ParseControllerProxy(cfg.ControllerProxy); err == nil && proxy.User != nil {
+		if password, ok := proxy.User.Password(); ok {
+			values = append(values, password)
 		}
 	}
 	seen := map[string]bool{}

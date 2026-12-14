@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -21,7 +22,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -413,7 +413,9 @@ func (m *ToolsMiddleware) HandleAction(ctx *StepContext, action *AgentAction) (*
 	// MCP 工具: tool_name 为 mcp:xxx 或直接匹配 MCP 注册名
 	name = strings.TrimPrefix(name, "mcp:")
 	if _, handler, ok := m.mcpRegistry().Get(name); ok && handler != nil {
-		out, err := m.mcpRegistry().Run(name, action.ToolArgs)
+		toolCtx, cancel := contextFromStop(ctx.Stop)
+		defer cancel()
+		out, err := m.mcpRegistry().RunContext(toolCtx, name, action.ToolArgs)
 		if err != nil {
 			return &ActionResult{Output: fmt.Sprintf("MCP 工具 [%s] 失败: %v", name, err), SkipApproval: true}, true, err
 		}
@@ -454,7 +456,7 @@ func (m *ToolsMiddleware) HandleAction(ctx *StepContext, action *AgentAction) (*
 		// can lose quoting/JSON semantics and change a password on a retry.
 		for i := len(*ctx.History) - 1; i >= 0; i-- {
 			message := (*ctx.History)[i]
-			if message.Role == "user" && strings.TrimSpace(message.Content) != "" {
+			if analyzer.IsRealUserTurn(message) {
 				args = make(map[string]string, len(action.ToolArgs)+1)
 				for key, value := range action.ToolArgs {
 					args[key] = value
@@ -631,6 +633,8 @@ func emptyDefault(s, def string) string {
 // SubAgentMiddleware 子 Agent 委派（对标 deepagents SubAgentMiddleware）
 type SubAgentMiddleware struct {
 	Parent *DeepAgent
+	// A coordinator assigned to one machine can only narrow that scope.
+	scopedTarget *config.TargetConfig
 }
 
 func NewSubAgentMiddleware() *SubAgentMiddleware { return &SubAgentMiddleware{} }
@@ -666,7 +670,7 @@ func (m *SubAgentMiddleware) HandleAction(ctx *StepContext, action *AgentAction)
 	}
 
 	if ctx.UI != nil {
-		ctx.UI.Emit(UIEvent{Kind: EventSubAgentStart, Message: spec.Name, Detail: action.TaskPrompt, TargetName: action.TargetName, TargetProtocol: action.TargetProtocol, TargetHost: action.TargetHost})
+		ctx.UI.Emit(UIEvent{Kind: EventSubAgentStart, Message: spec.Name, Detail: security.RedactSensitiveText(action.TaskPrompt), TargetName: action.TargetName, TargetProtocol: action.TargetProtocol, TargetHost: action.TargetHost})
 	} else {
 		fmt.Printf("%s委派子 Agent [%s]: %s\n", ui.Prefix("🔀", "[SUB]"), spec.Name, mwTruncate(action.TaskPrompt, 80))
 	}
@@ -675,22 +679,33 @@ func (m *SubAgentMiddleware) HandleAction(ctx *StepContext, action *AgentAction)
 		return &ActionResult{Output: "子 Agent harness 未初始化", SkipApproval: true}, true, nil
 	}
 
-	if strings.TrimSpace(action.TargetSelector) != "" {
-		return m.runTargetSubAgents(ctx, *spec, action)
+	if m.scopedTarget != nil || action.TargetSelector != "" {
+		result, handled, err := m.runTargetSubAgents(ctx, *spec, action)
+		if ctx.UI != nil && result != nil {
+			notice := err
+			if result.incomplete != nil {
+				notice = result.incomplete
+			}
+			emitWorkerResult(ctx.UI, spec.Name, result.Output, notice)
+		}
+		return result, handled, err
 	}
 	brief := subAgentMissionBrief(ctx, action.TaskPrompt, spec.Name)
 	result, err := RunSubAgentLoopWithUIAndStop(m.Parent, *spec, brief, ctx.SysCtx, ctx.BatchMode, ctx.UI, ctx.ConfirmFn, ctx.SubAgentMaxSteps, action.TaskMaxSteps, ctx.Stop)
+	if err == nil && shouldStop(ctx.Stop) {
+		err = &SubAgentIncompleteError{Reason: "cancelled", Summary: "已按用户请求停止"}
+	}
+	if ctx.UI != nil {
+		emitWorkerResult(ctx.UI, spec.Name, result, err)
+	}
 	if err != nil {
 		return &ActionResult{Output: fmt.Sprintf("子 Agent 失败: %v", err), SkipApproval: true}, true, err
 	}
 
-	if ctx.UI != nil {
-		ctx.UI.Emit(UIEvent{Kind: EventSubAgentResult, Message: spec.Name, Detail: result})
-	}
-
 	return &ActionResult{
-		Output:       fmt.Sprintf("【子 Agent %s 结果】\n%s", spec.Name, result),
-		SkipApproval: true,
+		Output:         fmt.Sprintf("【子 Agent %s 结果】\n%s", spec.Name, result),
+		workerEvidence: []string{result},
+		SkipApproval:   true,
 	}, true, nil
 }
 
@@ -704,11 +719,12 @@ func (m *SubAgentMiddleware) runParallelSubAgents(ctx *StepContext, action *Agen
 		cluesBefore = ctx.State.CoreCluesSnapshot()
 	}
 	type parallelResult struct {
-		idx  int
-		task SubAgentTaskAction
-		out  string
-		err  error
-		dur  time.Duration
+		idx      int
+		task     SubAgentTaskAction
+		out      string
+		evidence []string
+		err      error
+		dur      time.Duration
 	}
 	tasks := normalizeParallelTasks(action)
 	if len(tasks) == 0 {
@@ -718,87 +734,114 @@ func (m *SubAgentMiddleware) runParallelSubAgents(ctx *StepContext, action *Agen
 		return &ActionResult{Output: msg, SkipApproval: true}, true, nil
 	}
 
+	requestedTasks := tasks
 	wave := scheduleSubAgentWave(tasks)
 	tasks = wave.run
-	concurrency := wave.concurrency
+	concurrency := m.waveLimit(wave)
 	results := make([]parallelResult, len(tasks))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, concurrency)
 	for i, task := range tasks {
-		i, task := i, task
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Stop:
-				results[i] = parallelResult{idx: i, task: task, err: fmt.Errorf("已按用户请求停止")}
-				return
-			}
-			defer func() { <-sem }()
-			start := time.Now()
-			spec, found := subagent.Find(task.TaskName)
-			if !found {
-				results[i] = parallelResult{idx: i, task: task, err: fmt.Errorf("未知子 Agent: %s", task.TaskName), dur: time.Since(start)}
-				return
-			}
-			if ctx.UI != nil {
-				ctx.UI.Emit(UIEvent{Kind: EventSubAgentStart, Message: spec.Name + " 并行", Detail: task.TaskPrompt})
-			}
-			var out string
-			var err error
-			brief := subAgentMissionBrief(ctx, task.TaskPrompt, spec.Name)
-			if strings.TrimSpace(task.TargetSelector) != "" {
-				subAction := &AgentAction{
-					TaskName:       task.TaskName,
-					TaskPrompt:     brief,
-					TargetSelector: task.TargetSelector,
-					TaskMaxSteps:   task.TaskMaxSteps,
-				}
-				result, _, runErr := m.runTargetSubAgentsWithConcurrency(ctx, *spec, subAction, 1)
-				if result != nil {
-					out = result.Output
-				}
-				err = runErr
-			} else {
-				out, err = RunSubAgentLoopWithUIAndStop(m.Parent, *spec, brief, ctx.SysCtx, ctx.BatchMode, ctx.UI, ctx.ConfirmFn, ctx.SubAgentMaxSteps, task.TaskMaxSteps, ctx.Stop)
-			}
-			if err == nil && shouldStop(ctx.Stop) {
-				err = fmt.Errorf("已按用户请求停止")
-			}
-			results[i] = parallelResult{idx: i, task: task, out: out, err: err, dur: time.Since(start)}
-			if ctx.UI != nil {
-				status := "完成"
-				if err != nil {
-					status = "失败"
-				}
-				ctx.UI.Emit(UIEvent{Kind: EventSubAgentResult, Message: spec.Name + " " + status, Detail: out})
-			}
-		}()
+		results[i] = parallelResult{idx: i, task: task, err: fmt.Errorf("已按用户请求停止")}
 	}
-	wg.Wait()
-
-	succeeded, failed := 0, 0
-	for _, result := range results {
-		if result.err != nil {
-			failed++
-		} else {
-			succeeded++
+	runSubAgentJobs(len(tasks), concurrency, ctx.Stop, func(i int) {
+		task := tasks[i]
+		start := time.Now()
+		spec, found := subagent.Find(task.TaskName)
+		if !found {
+			results[i] = parallelResult{idx: i, task: task, err: fmt.Errorf("未知子 Agent: %s", task.TaskName), dur: time.Since(start)}
+			return
 		}
+		if ctx.UI != nil {
+			ctx.UI.Emit(UIEvent{Kind: EventSubAgentStart, Message: spec.Name + " 并行", Detail: security.RedactSensitiveText(task.TaskPrompt)})
+		}
+		var out string
+		var evidence []string
+		var err error
+		if m.scopedTarget != nil || task.TargetSelector != "" {
+			subAction := &AgentAction{
+				TaskName:       task.TaskName,
+				TaskPrompt:     task.TaskPrompt,
+				TargetSelector: task.TargetSelector,
+				TaskMaxSteps:   task.TaskMaxSteps,
+			}
+			result, _, runErr := m.runTargetSubAgentsWithConcurrency(ctx, *spec, subAction, 1)
+			err = runErr
+			if result != nil {
+				out = result.Output
+				// Keep the actual per-target reports. The wrapper includes
+				// elapsed times, and can mix successful and failed targets.
+				evidence = result.workerEvidence
+				if result.incomplete != nil {
+					err = result.incomplete
+				}
+			}
+		} else {
+			brief := subAgentMissionBrief(ctx, task.TaskPrompt, spec.Name)
+			out, err = RunSubAgentLoopWithUIAndStop(m.Parent, *spec, brief, ctx.SysCtx, ctx.BatchMode, ctx.UI, ctx.ConfirmFn, ctx.SubAgentMaxSteps, task.TaskMaxSteps, ctx.Stop)
+			if err == nil && evidenceReportGap(spec.Name, out) == "" {
+				evidence = []string{out}
+			}
+		}
+		if err == nil && shouldStop(ctx.Stop) {
+			err = fmt.Errorf("已按用户请求停止")
+			evidence = nil
+		}
+		results[i] = parallelResult{idx: i, task: task, out: out, evidence: evidence, err: err, dur: time.Since(start)}
+		if ctx.UI != nil {
+			emitWorkerResult(ctx.UI, spec.Name, out, err)
+		}
+	})
+
+	var evidence []string
+	succeeded, failed, partial := 0, 0, 0
+	var index []string
+	totalSize := 0
+	for _, result := range results {
+		evidence = append(evidence, result.evidence...)
+		totalSize += len(result.out)
+		status := "完成"
+		var incomplete *SubAgentIncompleteError
+		switch {
+		case errors.As(result.err, &incomplete):
+			partial++
+			status = "未完成"
+		case result.err != nil:
+			failed++
+			status = "失败"
+		default:
+			succeeded++
+			if len(result.evidence) == 0 {
+				status = "待核验"
+			}
+		}
+		index = append(index, fmt.Sprintf("%d.%s %s", result.idx+1, truncate(result.task.TaskName, 32), status))
 	}
 	var b strings.Builder
-	requested := len(normalizeParallelTasks(action))
-	b.WriteString(fmt.Sprintf("【并行子 Agent 协作结果】请求 %d · 本波执行 %d · 成功 %d · 失败 %d · 延后变更 %d · 并发 %d · 阶段 %s · 配置步数窗口 %d",
-		requested, len(tasks), succeeded, failed, len(wave.deferred), concurrency, wave.phase, subAgentCap(ctx.SubAgentMaxSteps)))
+	requested := len(requestedTasks)
+	b.WriteString(fmt.Sprintf("【并行子 Agent 协作结果】请求 %d · 本波执行 %d · 成功 %d · 失败 %d · 未完成 %d · 延后变更 %d · 并发 %d · 阶段 %s · 配置步数窗口 %d",
+		requested, len(tasks), succeeded, failed, partial, len(wave.deferred), concurrency, wave.phase, subAgentCap(ctx.SubAgentMaxSteps)))
 	if skipped := len(action.ParallelTasks) - requested; skipped > 0 {
 		b.WriteString(fmt.Sprintf(" · 去重/忽略 %d", skipped))
+	}
+	// Oversized results are saved as an artifact. Put every worker's
+	// disposition up front so the parent sees gaps in the inline preview.
+	if len(results) > 1 && (totalSize > 6000 || len(results) > 4) {
+		b.WriteString("\n分工索引：" + strings.Join(index, " · "))
 	}
 	b.WriteString("\n\n")
 	for _, r := range results {
 		name := firstNonEmpty(r.task.TaskName, fmt.Sprintf("task-%d", r.idx+1))
 		b.WriteString(fmt.Sprintf("## [%d] %s (%s)\n", r.idx+1, name, r.dur.Round(time.Millisecond)))
+		b.WriteString("分工: " + truncate(security.RedactSensitiveText(r.task.TaskPrompt), 180) + "\n")
+		if r.task.TargetSelector != "" {
+			b.WriteString("范围: " + security.RedactSensitiveText(r.task.TargetSelector) + "\n")
+		}
 		if r.err != nil {
-			b.WriteString(fmt.Sprintf("状态: 失败\n错误: %v\n\n", r.err))
+			var incomplete *SubAgentIncompleteError
+			if errors.As(r.err, &incomplete) {
+				b.WriteString("状态: 未完成（" + incomplete.Reason + "），仅供继续核验\n" + truncate(security.RedactSensitiveText(incomplete.Summary), 4000) + "\n\n")
+			} else {
+				b.WriteString("状态: 失败\n错误: " + security.RedactSensitiveText(r.err.Error()) + "\n\n")
+			}
 			continue
 		}
 		b.WriteString("状态: 完成\n")
@@ -834,11 +877,15 @@ func (m *SubAgentMiddleware) runParallelSubAgents(ctx *StepContext, action *Agen
 		}
 		b.WriteString("\n")
 	}
-	if note := overlappingAssignmentNote(normalizeParallelTasks(action)); note != "" {
+	if note := overlappingAssignmentNote(requestedTasks); note != "" {
 		b.WriteString(note + "\n")
 	}
 	b.WriteString("【主 Agent 交接要求】只采用证据裁决为可复核的事实；不可采信和证据门禁的内容写成未取证。相同线索只保留一次，并列出冲突、失败任务和仍需补充的信息。变更任务只在证据核对之后单独授权。\n")
-	return &ActionResult{Output: b.String(), SkipApproval: true}, true, nil
+	result := &ActionResult{Output: security.RedactSensitiveText(b.String()), SkipApproval: true, workerEvidence: evidence}
+	if failed+partial > 0 {
+		result.incomplete = &SubAgentIncompleteError{Reason: "partial_wave", Summary: truncate(result.Output, 2000)}
+	}
+	return result, true, nil
 }
 
 func newCoreClues(before, after []CoreClue) []CoreClue {
@@ -922,7 +969,7 @@ func readSubAgentConcurrency(tasks []SubAgentTaskAction) int {
 	if len(tasks) == 0 {
 		return 0
 	}
-	limit := 6
+	limit := config.DefaultSubagentConcurrency
 	for _, task := range tasks {
 		if strings.TrimSpace(task.TargetSelector) != "" {
 			limit = 4
@@ -936,12 +983,24 @@ func changeSubAgentConcurrency(tasks []SubAgentTaskAction) int {
 	if len(tasks) <= 1 {
 		return len(tasks)
 	}
-	seen := make(map[string]int, len(tasks))
+	seen := make(map[string]bool)
+	inventory := config.CurrentConfig().Targets
 	for _, task := range tasks {
 		key := strings.ToLower(strings.TrimSpace(task.TargetSelector))
-		seen[key]++
-		if seen[key] > 1 {
+		if seen["selector:"+key] {
 			return 1
+		}
+		seen["selector:"+key] = true
+		if key == "" {
+			continue
+		}
+		// Different tags can select the same host. Do not race changes there.
+		for _, target := range executor.MatchTargets(inventory, key) {
+			host := "host:" + strings.ToLower(strings.TrimSpace(target.Host))
+			if seen[host] {
+				return 1
+			}
+			seen[host] = true
 		}
 	}
 	return min(2, len(tasks))
@@ -1040,6 +1099,7 @@ func subAgentMissionBrief(ctx *StepContext, assignment, agentName string) string
 				b.WriteString(fmt.Sprintf("- [%s] %s: %s\n", todo.Status, todo.ID, todo.Content))
 			}
 		}
+		b.WriteString(ctx.State.workContextPrompt())
 		b.WriteString(ctx.State.CoreCluesPrompt(5000))
 	}
 	b.WriteString("\n【你的唯一分工】\n")
@@ -1053,17 +1113,7 @@ func subAgentMissionBrief(ctx *StepContext, assignment, agentName string) string
 }
 
 func collaborationUserDirectives(history []analyzer.Message) (goal, latest string) {
-	for _, message := range history {
-		if !isRealUserTurn(message) {
-			continue
-		}
-		content := strings.TrimSpace(message.Content)
-		if goal == "" {
-			goal = truncate(content, 1200)
-		}
-		latest = truncate(content, 1200)
-	}
-	return goal, latest
+	return truncate(analyzer.HistoryUserGoal(history), 1200), truncate(analyzer.HistoryLatestDirective(history), 1200)
 }
 
 func trimSubAgentAction(action *AgentAction) {
@@ -1115,14 +1165,22 @@ func (m *SubAgentMiddleware) runTargetSubAgents(ctx *StepContext, spec subagent.
 }
 
 func (m *SubAgentMiddleware) runTargetSubAgentsWithConcurrency(ctx *StepContext, spec subagent.Spec, action *AgentAction, maxConcurrency int) (*ActionResult, bool, error) {
-	targets := executor.MatchTargets(config.CurrentConfig().Targets, action.TargetSelector)
+	inventory := config.CurrentConfig().Targets
+	if m.scopedTarget != nil {
+		// Resolve against the active inventory again after a connection switch.
+		// Never share a coordinator's transport across concurrent workers.
+		inventory = matchingSubAgentTarget(inventory, *m.scopedTarget)
+	}
+	targets := executor.MatchTargets(inventory, action.TargetSelector)
 	if len(targets) == 0 {
-		return &ActionResult{
-			Output:       fmt.Sprintf("target_selector=%s 无匹配目标，请先使用 fleet_inventory 查看 targets。", action.TargetSelector),
-			SkipApproval: true,
-		}, true, nil
+		message := fmt.Sprintf("target_selector=%s 无匹配目标，请先使用 fleet_inventory 查看 targets。", security.RedactSensitiveText(action.TargetSelector))
+		if m.scopedTarget != nil {
+			message = "当前调度目标范围内无匹配目标，子任务未执行。请由主 Agent 核对目标。"
+		}
+		return &ActionResult{Output: message, SkipApproval: true, incomplete: &SubAgentIncompleteError{Reason: "no_matching_target", Summary: message}}, true, nil
 	}
 
+	brief := subAgentMissionBrief(ctx, action.TaskPrompt, spec.Name)
 	concurrency := maxConcurrency
 	if concurrency <= 0 {
 		concurrency = 1
@@ -1136,45 +1194,30 @@ func (m *SubAgentMiddleware) runTargetSubAgentsWithConcurrency(ctx *StepContext,
 		err    error
 		dur    time.Duration
 	}
-	results := make([]targetResult, 0, len(targets))
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, concurrency)
-	for _, target := range targets {
-		target := target
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Stop:
-				mu.Lock()
-				results = append(results, targetResult{target: target, err: fmt.Errorf("已按用户请求停止")})
-				mu.Unlock()
-				return
-			}
-			defer func() { <-sem }()
-			start := time.Now()
-			emitTargetStatus(ctx.UI, "running", "子 Agent 处理中", target, "")
-			prompt := fmt.Sprintf("%s\n\n【目标限定】name=%s protocol=%s host=%s user=%s",
-				action.TaskPrompt, target.Name, target.Protocol, target.Host, target.User)
-			out, err := RunSubAgentLoopForTarget(m.Parent, spec, prompt, ctx.SysCtx, ctx.BatchMode, ctx.UI, ctx.ConfirmFn, ctx.SubAgentMaxSteps, action.TaskMaxSteps, target, ctx.Stop)
-			if err == nil && shouldStop(ctx.Stop) {
-				err = fmt.Errorf("已按用户请求停止")
-			}
-			status := "ok"
-			detail := time.Since(start).Round(time.Millisecond).String()
-			if err != nil {
-				status = "error"
-				detail = err.Error()
-			}
-			emitTargetStatus(ctx.UI, status, "子 Agent 完成", target, detail)
-			mu.Lock()
-			results = append(results, targetResult{target: target, out: out, err: err, dur: time.Since(start)})
-			mu.Unlock()
-		}()
+	concurrency = min(concurrency, m.Parent.budgetPolicy.Normalized().SubagentConcurrency)
+	results := make([]targetResult, len(targets))
+	for i, target := range targets {
+		results[i] = targetResult{target: target, err: fmt.Errorf("已按用户请求停止")}
 	}
-	wg.Wait()
+	runSubAgentJobs(len(targets), concurrency, ctx.Stop, func(i int) {
+		target := targets[i]
+		start := time.Now()
+		emitTargetStatus(ctx.UI, "running", "子 Agent 处理中", target, "")
+		prompt := fmt.Sprintf("%s\n\n【目标限定】name=%s protocol=%s host=%s user=%s",
+			brief, target.Name, target.Protocol, target.Host, target.User)
+		out, err := RunSubAgentLoopForTarget(m.Parent, spec, prompt, ctx.SysCtx, ctx.BatchMode, ctx.UI, ctx.ConfirmFn, ctx.SubAgentMaxSteps, action.TaskMaxSteps, target, ctx.Stop)
+		if err == nil && shouldStop(ctx.Stop) {
+			err = fmt.Errorf("已按用户请求停止")
+		}
+		status := "ok"
+		detail := time.Since(start).Round(time.Millisecond).String()
+		if err != nil {
+			status = "error"
+			detail = security.RedactSensitiveText(err.Error())
+		}
+		emitTargetStatus(ctx.UI, status, "子 Agent 返回", target, detail)
+		results[i] = targetResult{target: target, out: out, err: err, dur: time.Since(start)}
+	})
 	sort.Slice(results, func(i, j int) bool {
 		left := executor.TargetDisplayName(results[i].target)
 		right := executor.TargetDisplayName(results[j].target)
@@ -1185,7 +1228,16 @@ func (m *SubAgentMiddleware) runTargetSubAgentsWithConcurrency(ctx *StepContext,
 	})
 
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("Target-aware 子 Agent [%s] 完成: %d 个目标\n\n", spec.Name, len(results)))
+	failed := 0
+	var evidence []string
+	for _, r := range results {
+		if r.err != nil {
+			failed++
+		} else if evidenceReportGap(spec.Name, r.out) == "" {
+			evidence = append(evidence, r.out)
+		}
+	}
+	b.WriteString(fmt.Sprintf("Target-aware 子 Agent [%s] 共 %d 个目标，成功 %d，未完成 %d\n\n", spec.Name, len(results), len(results)-failed, failed))
 	for _, r := range results {
 		name := executor.TargetDisplayName(r.target)
 		if r.err != nil {
@@ -1194,10 +1246,24 @@ func (m *SubAgentMiddleware) runTargetSubAgentsWithConcurrency(ctx *StepContext,
 		}
 		b.WriteString(fmt.Sprintf("[OK] %s (%s %s) %s\n%s\n\n", name, r.target.Protocol, r.target.Host, r.dur.Round(time.Millisecond), truncate(r.out, 3000)))
 	}
-	return &ActionResult{
-		Output:       b.String(),
-		SkipApproval: true,
-	}, true, nil
+	result := &ActionResult{Output: security.RedactSensitiveText(b.String()), SkipApproval: true, workerEvidence: evidence}
+	if failed > 0 {
+		result.incomplete = &SubAgentIncompleteError{Reason: "target_incomplete", Summary: truncate(result.Output, 5000)}
+	}
+	return result, true, nil
+}
+
+func emitWorkerResult(sink UISink, name, output string, err error) {
+	status := "done"
+	if err != nil {
+		status = "failed"
+		var incomplete *SubAgentIncompleteError
+		if errors.As(err, &incomplete) {
+			status = "incomplete"
+		}
+		output = err.Error()
+	}
+	sink.Emit(UIEvent{Kind: EventSubAgentResult, Status: status, Message: name, Detail: security.RedactSensitiveText(output)})
 }
 
 func emitTargetStatus(ui UISink, status, msg string, target config.TargetConfig, detail string) {

@@ -3,9 +3,14 @@
 package executor
 
 import (
+	"context"
 	"os/exec"
 	"syscall"
 )
+
+func localShellCommand(ctx context.Context, command string) *exec.Cmd {
+	return exec.CommandContext(ctx, "sh", "-c", command)
+}
 
 func configureCommandProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

@@ -9,7 +9,9 @@ cd "$ROOT"
 APP_NAME="deepsentry"
 OUTPUT_DIR="build"
 APP_VERSION="$(tr -d '[:space:]' < VERSION)"
-BUILD_TIME="${DEEPSENTRY_BUILD_LABEL:-$(date '+%Y-%m-%d')}"
+BUILD_TIME="${DEEPSENTRY_BUILD_LABEL:-2026-12-14-Ultimate}"
+HOST_OS="$(go env GOHOSTOS)"
+HOST_ARCH="$(go env GOHOSTARCH)"
 LDFLAGS="-s -w -X 'ai-edr/internal/ui.Version=${APP_VERSION}' -X 'ai-edr/internal/ui.BuildTime=${BUILD_TIME}'"
 
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/deepsentry-build.XXXXXX")"
@@ -33,6 +35,10 @@ build_main() {
   [[ "$goos" == "windows" ]] && out="${out}.exe"
 
   echo "🔨 $goos/$goarch → $(basename "$out")"
+  if [[ "$goos" == darwin ]]; then
+    DEEPSENTRY_BUILD_LABEL="$BUILD_TIME" bash scripts/build-macos.sh "$out" "$goarch"
+    return
+  fi
   # Build the package, not a hand-maintained list of files. Go will select
   # console_windows.go/console_other.go through build tags, new entry files
   # cannot be silently omitted, and module metadata stays attributable.
@@ -50,14 +56,19 @@ build_aux() {
 }
 
 platforms=(
-  "darwin/amd64"
-  "darwin/arm64"
   "linux/amd64"
   "linux/arm64"
   "linux/386"
   "windows/amd64"
   "windows/386"
 )
+archive_scope=linux-windows
+if [[ "$HOST_OS" == "darwin" ]]; then
+  platforms+=("darwin/amd64" "darwin/arm64")
+  archive_scope=all-platforms
+else
+  echo "macOS 桌面驱动需要 Apple SDK。本机只构建 Linux 和 Windows，完整发布包请在 macOS 构建。"
+fi
 
 echo "🏷  版本: v${APP_VERSION}  ·  Build Time: ${BUILD_TIME}"
 echo "🚀 开始编译..."
@@ -68,11 +79,6 @@ for p in "${platforms[@]}"; do
 done
 
 # 当前主机架构的 benchmark / smoke（便于本地评测）
-HOST_OS=$(go env GOOS)
-HOST_ARCH=$(go env GOARCH)
-if [[ "$HOST_OS" == "darwin" ]]; then
-  bash scripts/build-computer-helper.sh "$STAGING/computer-use-helper"
-fi
 build_aux benchmark ./cmd/benchmark/main.go "$HOST_OS" "$HOST_ARCH"
 build_aux smoke ./cmd/smoke/main.go "$HOST_OS" "$HOST_ARCH"
 build_aux toolsmoke ./cmd/toolsmoke/main.go "$HOST_OS" "$HOST_ARCH"
@@ -90,11 +96,6 @@ rm -f "$OUTPUT_DIR/deepsentry" "$OUTPUT_DIR/deepsentry.exe"
 find "$OUTPUT_DIR/bin" -maxdepth 1 -type f \( -name 'deepsentry' -o -name 'deepsentry.exe' -o -name 'benchmark-*' -o -name 'smoke-*' -o -name 'toolsmoke-*' \) -delete
 cp "$STAGING"/deepsentry-* "$OUTPUT_DIR/"
 cp "$STAGING"/bin/* "$OUTPUT_DIR/bin/"
-if [[ -f "$STAGING/computer-use-helper" ]]; then
-  replace_file "$STAGING/computer-use-helper" "$OUTPUT_DIR/computer-use-helper"
-  replace_file "$STAGING/computer-use-helper" "$OUTPUT_DIR/bin/computer-use-helper"
-  replace_file "$STAGING/computer-use-helper" "$ROOT/computer-use-helper"
-fi
 
 HOST_BINARY="$STAGING/${APP_NAME}-${HOST_OS}-${HOST_ARCH}"
 HOST_ALIAS="$OUTPUT_DIR/bin/deepsentry"
@@ -112,16 +113,11 @@ replace_file "$HOST_BINARY" "$ROOT_ALIAS"
 cmp "$HOST_BINARY" "$HOST_ALIAS"
 cmp "$HOST_BINARY" "$OUTPUT_DIR/$(basename "$HOST_ALIAS")"
 cmp "$HOST_BINARY" "$ROOT_ALIAS"
-if [[ -f "$STAGING/computer-use-helper" ]]; then
-  for helper in "$OUTPUT_DIR/computer-use-helper" "$OUTPUT_DIR/bin/computer-use-helper" "$ROOT/computer-use-helper"; do
-    cmp "$STAGING/computer-use-helper" "$helper"
-  done
-fi
 
 # 配置与环境文件可能含密钥。既不删除也不打包，只收紧现有文件权限。
 find "$OUTPUT_DIR" -maxdepth 1 -type f \( -iname 'config*.yaml' -o -name '.env' \) -exec chmod 600 {} +
 
-# 公开校验清单与 Release/ZIP 的主程序及本次构建的桌面 helper 一致。
+# 公开校验清单与 Release/ZIP 的主程序一致。桌面驱动随 macOS 主程序分发。
 # 不列出本机别名和 bin/ 下的内部 benchmark/smoke，否则用户下载 Release
 # 后执行 `shasum -c SHA256SUMS` 会因缺少非发布文件而误报失败。
 release_artifacts=()
@@ -131,9 +127,6 @@ for p in "${platforms[@]}"; do
   [[ "$goos" == "windows" ]] && artifact="${artifact}.exe"
   release_artifacts+=("$artifact")
 done
-if [[ -f "$STAGING/computer-use-helper" ]]; then
-  release_artifacts+=("computer-use-helper")
-fi
 cp README.md "$OUTPUT_DIR/README.md"
 cp CHANGELOG.md "$OUTPUT_DIR/CHANGELOG.md"
 cp VERSION "$OUTPUT_DIR/VERSION"
@@ -182,10 +175,10 @@ done < <(find "$bundled_dir" -type f -print0 | sort -z)
 ) > "$OUTPUT_DIR/SHA256SUMS"
 
 # Include deployment requirements and matching hashes in the archive itself.
-release_zip="$OUTPUT_DIR/${APP_NAME}-v${APP_VERSION}-all-platforms.zip"
+release_zip="$OUTPUT_DIR/${APP_NAME}-v${APP_VERSION}-${archive_scope}.zip"
 # The macOS system zip omits UTF-8 filename flags. Use the Go standard library
 # so Chinese guides keep their names in Windows/Python and other extractors.
-go run ./cmd/releasepack --root "$OUTPUT_DIR" --out "$(basename "$release_zip")"
+env GOOS="$HOST_OS" GOARCH="$HOST_ARCH" go run ./cmd/releasepack --root "$OUTPUT_DIR" --out "$(basename "$release_zip")"
 (
   cd "$OUTPUT_DIR"
   shasum -a 256 "$(basename "$release_zip")"

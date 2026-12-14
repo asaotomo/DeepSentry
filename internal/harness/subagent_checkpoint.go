@@ -3,8 +3,8 @@ package harness
 import (
 	"ai-edr/internal/analyzer"
 	"ai-edr/internal/config"
-	"ai-edr/internal/executor"
 	"ai-edr/internal/harness/subagent"
+	"ai-edr/internal/security"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -19,17 +19,18 @@ import (
 // Credentials are deliberately excluded; target connections are reconstructed
 // from the current configured inventory on resume.
 type SubAgentCheckpoint struct {
-	Key            string   `json:"key"`
-	SpecName       string   `json:"spec_name"`
-	TaskPrompt     string   `json:"task_prompt"`
-	TargetName     string   `json:"target_name,omitempty"`
-	TargetProtocol string   `json:"target_protocol,omitempty"`
-	TargetHost     string   `json:"target_host,omitempty"`
-	TargetUser     string   `json:"target_user,omitempty"`
-	Phase          string   `json:"phase"` // ready | action_pending | complete
-	PendingAction  string   `json:"pending_action,omitempty"`
-	Results        []string `json:"results,omitempty"`
-	Report         string   `json:"report,omitempty"`
+	Key            string                  `json:"key"`
+	SpecName       string                  `json:"spec_name"`
+	TaskPrompt     string                  `json:"task_prompt"`
+	TargetName     string                  `json:"target_name,omitempty"`
+	TargetProtocol string                  `json:"target_protocol,omitempty"`
+	TargetHost     string                  `json:"target_host,omitempty"`
+	TargetUser     string                  `json:"target_user,omitempty"`
+	Phase          string                  `json:"phase"` // ready | action_pending | complete
+	PendingAction  string                  `json:"pending_action,omitempty"`
+	Results        []string                `json:"results,omitempty"`
+	Report         string                  `json:"report,omitempty"`
+	Lease          *executionLeaseSnapshot `json:"lease,omitempty"`
 }
 
 func subAgentCheckpointKey(sessionID, specName, taskPrompt string, target config.TargetConfig) string {
@@ -171,19 +172,32 @@ func (r *SubAgentRunner) saveCheckpoint(store *CheckpointStore, meta *SubAgentCh
 	if store == nil {
 		return nil
 	}
+	if r.lease != nil && meta != nil {
+		meta.Lease = r.lease.snapshot(meta.Phase == "action_pending")
+	}
 	return store.Save(CheckpointData{StepNum: step, State: r.State, History: history, SubAgent: meta})
+}
+
+func matchingSubAgentTarget(inventory []config.TargetConfig, expected config.TargetConfig) []config.TargetConfig {
+	for i, target := range inventory {
+		if target.Name == expected.Name && target.Protocol == expected.Protocol && target.Host == expected.Host && target.User == expected.User {
+			return inventory[i : i+1]
+		}
+	}
+	return nil
 }
 
 func subAgentTargetFromInventory(meta *SubAgentCheckpoint) (config.TargetConfig, bool) {
 	if meta == nil || (meta.TargetName == "" && meta.TargetHost == "") {
 		return config.TargetConfig{}, true
 	}
-	for _, target := range config.GlobalConfig.Targets {
-		if target.Name == meta.TargetName && target.Protocol == meta.TargetProtocol && target.Host == meta.TargetHost && target.User == meta.TargetUser {
-			return target, true
-		}
+	matches := matchingSubAgentTarget(config.CurrentConfig().Targets, config.TargetConfig{
+		Name: meta.TargetName, Protocol: meta.TargetProtocol, Host: meta.TargetHost, User: meta.TargetUser,
+	})
+	if len(matches) == 0 {
+		return config.TargetConfig{}, false
 	}
-	return config.TargetConfig{}, false
+	return matches[0], true
 }
 
 func (a *DeepAgent) resumePendingSubAgents(cfg RunLoopConfig, ui UISink, step int) error {
@@ -224,31 +238,54 @@ func (a *DeepAgent) resumePendingSubAgents(cfg RunLoopConfig, ui UISink, step in
 		if !ok {
 			return fmt.Errorf("无法恢复未知子 Agent %q", meta.SpecName)
 		}
-		target, ok := subAgentTargetFromInventory(meta)
-		if !ok {
-			return fmt.Errorf("子 Agent %s 的目标 %s/%s 已不在配置中", meta.SpecName, meta.TargetName, meta.TargetHost)
-		}
-		runner := makeSubAgentRunner(a)
-		runner.CheckpointParent = a.Checkpoint
-		runner.CheckpointKey = meta.Key
-		runner.UI = ui
-		runner.ConfirmFn = cfg.ConfirmFn
-		runner.Stop = cfg.Stop
-		runner.MaxStepsCap = cfg.SubAgentMaxSteps
-		runner.Target = target
-		if target.Name != "" || target.Host != "" {
-			runner.Executor, err = executor.NewEphemeralExecutor(target)
-			if err != nil {
-				return fmt.Errorf("恢复子 Agent %s 的目标连接: %w", spec.Name, err)
+		ui.Emit(UIEvent{Kind: EventSubAgentStart, Message: spec.Name + " 恢复", Detail: security.RedactSensitiveText(meta.TaskPrompt)})
+		var out string
+		var runErr error
+		if meta.Phase == "complete" {
+			// A completed snapshot is a receipt, even if the target has since
+			// been removed. Never reconnect or dispatch work to recover it.
+			if snapshot.State == nil || len(snapshot.History) == 0 {
+				return fmt.Errorf("子 Agent checkpoint 缺少状态或历史")
+			}
+			if a.State != nil {
+				a.State.MergeCoreClues(snapshot.State.CoreCluesSnapshot())
+			}
+			out = security.RedactSensitiveText(meta.Report)
+		} else {
+			target, ok := subAgentTargetFromInventory(meta)
+			if !ok {
+				return fmt.Errorf("子 Agent %s 的目标 %s/%s 已不在配置中", meta.SpecName, meta.TargetName, meta.TargetHost)
+			}
+			runner := makeSubAgentRunner(a)
+			runner.CheckpointParent = a.Checkpoint
+			runner.CheckpointKey = meta.Key
+			runner.UI = ui
+			runner.ConfirmFn = cfg.ConfirmFn
+			runner.Stop = cfg.Stop
+			runner.MaxStepsCap = cfg.SubAgentMaxSteps
+			runner.Target = target
+			if target.Name != "" || target.Host != "" {
+				runner.Executor, err = newSubAgentExecutor(target)
+				if err != nil {
+					return fmt.Errorf("恢复子 Agent %s 的目标连接: %w", spec.Name, err)
+				}
+			}
+			out, runErr = runner.Run(*spec, meta.TaskPrompt, cfg.SysCtx, cfg.BatchMode)
+			if runner.Executor != nil && (target.Name != "" || target.Host != "") {
+				runner.Executor.Close()
 			}
 		}
-		ui.Emit(UIEvent{Kind: EventSubAgentStart, Message: spec.Name + " 恢复", Detail: meta.TaskPrompt})
-		out, runErr := runner.Run(*spec, meta.TaskPrompt, cfg.SysCtx, cfg.BatchMode)
-		if runner.Executor != nil && (target.Name != "" || target.Host != "") {
-			runner.Executor.Close()
-		}
 		if runErr != nil {
-			return fmt.Errorf("恢复子 Agent %s: %w", spec.Name, runErr)
+			emitWorkerResult(ui, spec.Name, "", runErr)
+			var incomplete *SubAgentIncompleteError
+			if !errors.As(runErr, &incomplete) {
+				return fmt.Errorf("恢复子 Agent %s: %w", spec.Name, runErr)
+			}
+			// A child's spent budget should not prevent the parent from
+			// reconciling available evidence and other workers' results.
+			*cfg.History = append(*cfg.History, analyzer.Message{Role: "user", Synthetic: true, Content: fmt.Sprintf("子 Agent [%s] 仍未完成，请核对部分结果，勿重复已执行的操作。\n%s", spec.Name, security.RedactSensitiveText(incomplete.Error()))})
+			resumedAny = true
+			continue
 		}
 		if shouldStop(cfg.Stop) {
 			// A stop can arrive immediately after the child finishes. Only a
@@ -269,7 +306,10 @@ func (a *DeepAgent) resumePendingSubAgents(cfg RunLoopConfig, ui UISink, step in
 				return nil
 			}
 		}
-		ui.Emit(UIEvent{Kind: EventSubAgentResult, Message: spec.Name + " 恢复完成", Detail: out})
+		if meta.TargetName != "" || meta.TargetHost != "" {
+			out = security.RedactSensitiveText(fmt.Sprintf("【原目标】name=%s protocol=%s host=%s\n%s", meta.TargetName, meta.TargetProtocol, meta.TargetHost, out))
+		}
+		ui.Emit(UIEvent{Kind: EventSubAgentResult, Status: "done", Message: spec.Name + " 恢复完成", Detail: out})
 		*cfg.History = append(*cfg.History, analyzer.Message{Role: "user", Content: fmt.Sprintf("子 Agent [%s] 从 checkpoint 恢复后的结果：\n%s", spec.Name, out), Synthetic: true})
 		a.deliveredSubAgents.Store(meta.Key, struct{}{})
 		resumedAny = true

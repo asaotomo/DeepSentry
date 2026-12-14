@@ -7,10 +7,6 @@
  *   this process --WebSocket on 127.0.0.1--> Hx0 HawkEye extension
  *
  * stdout is reserved for JSON-RPC. Diagnostics are written to stderr.
- *
- * DeepSentry local patch: honor DEEPSENTRY_MCP_PARENT_PID and exit with the
- * owning process / on stdio EOF. Keep this block when syncing upstream 1.0.15;
- * the public upstream file intentionally omits host-specific lifecycle code.
  */
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -279,7 +275,8 @@ if (process.argv.includes('--help')) {
   process.stdout.write([
     'Hx0 HawkEye MCP Server v' + SERVER_VERSION,
     '',
-    'Usage: node hawkeye-mcp-server.mjs [--port 19016] [--profile full|core|research|security] [--caps codec,scripts,vision,files,forms,devtools,research,security]',
+    'Usage: node hawkeye-mcp-server.mjs [--port 19016] [--profile full|core|research|security|observe] [--caps codec,scripts,vision,files,forms,devtools,research,security]',
+    'The observe profile exposes only browser_snapshot, browser_find and browser_read_text.',
     '       node hawkeye-mcp-server.mjs --diagnose [--port 19016]',
     'Environment: HX0_MCP_WS_PORT=19016 HX0_MCP_PROFILE=full HX0_MCP_CAPS=',
     '',
@@ -526,8 +523,8 @@ const TOOLS = [
   },
   {
     name: 'browser_read_text',
-    description: 'Extract cleaned, human-readable text from the connected page or a specific container, including open Shadow DOM and injectable iframes. Use to read long articles, documentation, or page source that the accessibility snapshot condenses. Returns the current text chunk in value, with text_length for the full extraction and context.next_page_token for immutable continuation pages.',
-    inputSchema: { type: 'object', properties: { selector: { type: 'string', description: 'Optional CSS selector to scope extraction; defaults to the main/article/body content.' }, maxChars: { type: 'integer', minimum: 1000, maximum: 400000, description: 'Maximum characters to extract from the page.' }, context_budget_chars: { type: 'integer', minimum: 12000, maximum: 400000, description: 'Maximum text characters returned in this context chunk.' }, cursor: { type: 'integer', minimum: 0, description: 'Character cursor returned by a previous chunk.' } }, additionalProperties: false },
+    description: 'Read the current page or CSS-selected containers. Default mode=visible extracts readable text; mode=dom includes hidden nodes, scripts and template text; mode=html serializes selected DOM markup, not the original HTTP response. Explicit selectors never fall back to the whole page. Text modes traverse open Shadow DOM; unscoped reads include injectable frames. Returns the current text chunk in value, with text_length for the full extraction and context.next_page_token for immutable continuation pages.',
+    inputSchema: { type: 'object', properties: { selector: { type: 'string', description: 'Optional CSS selector. All matched non-overlapping containers are read; no match is an explicit failure.' }, mode: { type: 'string', enum: ['visible', 'dom', 'html'], description: 'visible: readable text (default). dom: text including hidden elements/scripts/templates. html: current DOM markup. Reads do not execute scripts or change the page.' }, maxChars: { type: 'integer', minimum: 1000, maximum: 400000, description: 'Maximum characters to extract from the page.' }, context_budget_chars: { type: 'integer', minimum: 12000, maximum: 400000, description: 'Maximum text characters returned in this context chunk.' }, cursor: { type: 'integer', minimum: 0, description: 'Character cursor returned by a previous chunk.' } }, additionalProperties: false },
   },
   {
     name: 'hawkeye_capture_start',
@@ -578,8 +575,85 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { recordId: { type: 'string' }, rawRequest: { type: 'string' }, url: { type: 'string' }, parameter: { type: 'string' }, variants: { type: 'array', minItems: 1, maxItems: 8, items: {} } }, required: ['parameter', 'variants'], additionalProperties: false },
   },
   {
+    "name": "hawkeye_fuzz_dictionary",
+    "description": "Use the same Fuzz dictionary library as the UI. list returns builtin/saved metadata and IDs; get pages exact entries using offset/limit (64 KiB output budget). generate creates integer ranges, default 1–1000. import saves name plus text/format=txt|json or payloads; delete removes user: dictionaries only. Local operations send no target requests. Pass dictionary_id or number_range directly to hawkeye_fuzz_run instead of copying large dictionaries into context.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "get",
+            "generate",
+            "import",
+            "delete"
+          ]
+        },
+        "dictionary_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "group": {
+          "type": "string",
+          "enum": [
+            "basic",
+            "paths",
+            "attacks",
+            "saved"
+          ]
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "number_range": {
+          "type": "object"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 5242880
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "txt",
+            "json"
+          ]
+        },
+        "payloads": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "maxLength": 5242880
+          }
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     name: 'hawkeye_fuzz_run',
-    description: 'Run a bounded security-test fuzz job with 1–3 §...§ points and independent payload_sets (maximum 12 requests) only for a host explicitly authorized in HawkEye scope with fuzzing enabled.',
+    description: 'Preview or run Fuzz with 1–3 §...§ points. Use exactly one of payloads, payload_sets, dictionary_id, number_range or payload_sources (independent sources per point). Query hawkeye_fuzz_dictionary for IDs. dry_run=true sends nothing. Actual execution is capped at 12 requests per call and requires authorized scope with fuzzing enabled. Continue a normal batch with start_index=next_index; never retry automatically after a defense stop. use_dom supports in-page GET/form POST and JSON/XML/text POST via an open same-origin page. throttle_ms spaces serial requests and stop_on_defense defaults true. Existing payloads/payload_sets remain supported. Single execution payloads are limited to 16384 UTF-8 bytes.',
     inputSchema: { type: 'object', properties: { recordId: { type: 'string' }, rawRequest: { type: 'string' }, url: { type: 'string' }, parameter: { type: 'string' }, variants: { type: 'array', maxItems: 6, items: {} }, payloads: { type: 'array', minItems: 1, maxItems: 12, items: { type: 'string' } }, payload_sets: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'array', minItems: 1, maxItems: 12, items: { type: 'string' } } }, attack_mode: { type: 'string', enum: ['sequential', 'parallel', 'cartesian'] }, use_dom: { type: 'boolean' }, executeLimit: { type: 'integer', minimum: 1, maximum: 12 }, stopOnFlags: { type: 'boolean' } }, additionalProperties: false },
   },
   {
@@ -652,6 +726,10 @@ TOOLS.find((tool) => tool.name === 'browser_navigate').description += ' Default 
 const ACTION_RECEIPT_TOOLS = new Set(['browser_click', 'browser_type', 'browser_fill_form', 'browser_select_option', 'browser_press_key', 'browser_scroll', 'browser_wait', 'browser_wait_for']);
 // Keep the public MCP contract aligned with the shared browser executor.
 // Locators are parsed as literal targets by the extension; never evaluated as JS.
+const FUZZ_NUMBER_RANGE_SCHEMA = {"type": "object", "properties": {"start": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991}, "end": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991}, "step": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "not": {"const": 0}}, "width": {"type": "integer", "minimum": 0, "maximum": 32}}, "additionalProperties": false};
+Object.assign(TOOLS.find(tool => tool.name === 'hawkeye_fuzz_run').inputSchema.properties, {"dictionary_id": {"type": "string", "minLength": 1, "maxLength": 200}, "number_range": {"type": "object", "properties": {"start": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991}, "end": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991}, "step": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "not": {"const": 0}}, "width": {"type": "integer", "minimum": 0, "maximum": 32}}, "additionalProperties": false}, "payload_sources": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "object", "properties": {"dictionary_id": {"type": "string", "minLength": 1, "maxLength": 200}, "number_range": {"type": "object", "properties": {"start": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991}, "end": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991}, "step": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "not": {"const": 0}}, "width": {"type": "integer", "minimum": 0, "maximum": 32}}, "additionalProperties": false}, "payloads": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "maxLength": 16384}}}, "minProperties": 1, "maxProperties": 1, "additionalProperties": false}}, "start_index": {"type": "integer", "minimum": 0}, "dry_run": {"type": "boolean"}, "throttle_ms": {"type": "integer", "minimum": 0, "maximum": 60000}, "stop_on_defense": {"type": "boolean"}, "execute_limit": {"type": "integer", "minimum": 1, "maximum": 12}, "stop_on_flags": {"type": "boolean"}});
+TOOLS.find(tool => tool.name === 'hawkeye_fuzz_dictionary').inputSchema.properties.number_range = FUZZ_NUMBER_RANGE_SCHEMA;
+
 const BROWSER_TARGET_SCHEMA = { type: 'string', minLength: 1, maxLength: 2048, description: 'Explicit target: a fresh ref (including f0:e5), stable ID such as id:search, CSS selector, or simple literal getByRole/getByLabel/getByPlaceholder/getByTestId/getByText/locator expression. Chained or executable code is rejected. The element field remains a human-readable description.' };
 for (const name of ['browser_click', 'browser_hover', 'browser_type', 'browser_select_option', 'browser_press_key', 'browser_wait_for']) {
   const tool = TOOLS.find(tool => tool.name === name);
@@ -784,14 +862,20 @@ const TOOL_CAPABILITIES = {
   files: ['browser_file_upload', 'browser_download_file'],
   forms: ['browser_exam_questions', 'browser_answer_questions'],
   devtools: ['browser_get_console_logs', 'browser_security', 'hawkeye_evaluate', 'hawkeye_script_list', 'hawkeye_script_run', 'hawkeye_script_upsert', 'hawkeye_script_manage'],
-  security: ['hawkeye_capture_start', 'hawkeye_capture_stop', 'hawkeye_capture_state', 'hawkeye_capture_history', 'hawkeye_capture_inspect', 'hawkeye_request_get', 'hawkeye_request_replay', 'hawkeye_request_mutate', 'hawkeye_fuzz_run', 'hawkeye_response_compare', 'hawkeye_scope', 'hawkeye_findings', 'hawkeye_codec', 'hawkeye_sensitive_scan', 'hawkeye_darklink_scan', 'hawkeye_intercept'],
+  security: ['hawkeye_capture_start', 'hawkeye_capture_stop', 'hawkeye_capture_state', 'hawkeye_capture_history', 'hawkeye_capture_inspect', 'hawkeye_request_get', 'hawkeye_request_replay', 'hawkeye_request_mutate', 'hawkeye_fuzz_run', 'hawkeye_fuzz_dictionary', 'hawkeye_response_compare', 'hawkeye_scope', 'hawkeye_findings', 'hawkeye_codec', 'hawkeye_sensitive_scan', 'hawkeye_darklink_scan', 'hawkeye_intercept'],
 };
 function resolveToolProfile(argv = process.argv.slice(2), env = process.env) {
   const option = (key, fallback) => { const at = argv.indexOf(key); if (at < 0) return fallback; if (!argv[at + 1] || argv[at + 1].startsWith('--')) throw new Error('Missing value for ' + key); return argv[at + 1]; };
   const profile = option('--profile', env.HX0_MCP_PROFILE || 'full');
+  const extraCapabilities = String(option('--caps', env.HX0_MCP_CAPS || '')).split(',').map((part) => part.trim()).filter(Boolean);
+  if (profile === 'observe') {
+    if (extraCapabilities.length) throw new Error('The observe profile cannot be combined with extra capabilities.');
+    const names = new Set(['browser_snapshot', 'browser_find', 'browser_read_text']);
+    return { profile, capabilities: ['observe'], tools: TOOLS.filter(tool => names.has(tool.name)) };
+  }
   const profiles = { full: Object.keys(TOOL_CAPABILITIES), core: ['core'], research: ['core', 'research'], security: ['core', 'security', 'devtools'] };
   if (!Object.hasOwn(profiles, profile)) throw new Error('Unknown MCP profile: ' + profile);
-  const capabilities = new Set([...profiles[profile], ...String(option('--caps', env.HX0_MCP_CAPS || '')).split(',').map((part) => part.trim()).filter(Boolean)]);
+  const capabilities = new Set([...profiles[profile], ...extraCapabilities]);
   for (const capability of capabilities) if (!Object.hasOwn(TOOL_CAPABILITIES, capability)) throw new Error('Unknown MCP capability: ' + capability);
   const enabled = new Set([...capabilities].flatMap((key) => TOOL_CAPABILITIES[key]));
   return { profile, capabilities: [...capabilities], tools: TOOLS.filter((tool) => enabled.has(tool.name)) };
@@ -808,6 +892,15 @@ for (const tool of TOOLS) {
   checkSchemaContract(schema);
 }
 const TOOL_PROFILE = resolveToolProfile();
+if (TOOL_PROFILE.profile === 'observe') {
+  const snapshot = TOOL_BY_NAME.get('browser_snapshot');
+  snapshot.description += ' Use interactive_only=true for a controls-only view with brief context for unnamed and duplicate controls.';
+  snapshot.inputSchema.properties.interactive_only = {
+    type: 'boolean',
+    description: 'Return visible interactive controls. Preserve duplicates and include their visible group labels when available. Omit standalone page text and form values. Use the same scope and settings when requesting a diff.'
+  };
+  checkSchemaContract(snapshot.inputSchema);
+}
 const ENABLED_TOOL_NAMES = new Set(TOOL_PROFILE.tools.map((tool) => tool.name));
 
 // Model providers accept a narrower vocabulary than MCP's JSON Schema contract.
@@ -1176,6 +1269,11 @@ function callExtension(tool, input, { signal, hostId } = {}) {
   if (!client || client.closed || !extensionClients.has(client)) {
     return Promise.reject(new Error('HawkEye extension is not connected. Enable “HawkEye Browser Automation MCP” in the extension popup.'));
   }
+  if (tool === 'browser_snapshot' && input?.interactive_only === true && !client.info?.runtime?.capabilities?.includes('interactive-observation-v1')) {
+    return Promise.reject(Object.assign(new Error('The connected extension does not support interactive-only snapshots.'), {
+      category: 'extension_update_required', hint: 'Reload the extension from the current HawkEye build, then reconnect the MCP client.'
+    }));
+  }
   if ((tool === 'browser_click' && (input?.button && input.button !== 'left' || input?.clickCount === 2 || input?.doubleClick) || tool === 'browser_scroll' && input?.scrollMode === 'wheel') && !client.info?.runtime?.capabilities?.includes('mouse-gestures-v1')) return Promise.reject(Object.assign(new Error('The connected extension does not support the requested mouse gesture; no event was sent.'),{category:'extension_update_required',retryable:false}));
   if (tool === 'browser_captcha_assist' && (input?.triggerSelector||input?.successSelector||input?.resultSelector||input?.verificationTimeoutMs) && !client.info?.runtime?.capabilities?.includes('captcha-verification-v2')) return Promise.reject(Object.assign(new Error('This extension does not support correlated CAPTCHA outcome signals; update/reload it before using these options.'),{category:'extension_update_required',retryable:false}));
   if (tool === 'browser_captcha_assist' && ['solve','metrics','dryRun'].includes(input?.action) && !client.info?.runtime?.capabilities?.includes('captcha-verification-v1')) return Promise.reject(Object.assign(new Error('The connected extension lacks verified slider results and explicit geometry; update it before solving.'),{category:'extension_update_required',retryable:false}));
@@ -1406,7 +1504,12 @@ function compactActionReceipt(tool, result, input) {
     }
     return out;
   }
-  const receipt = compact(result);
+  // Keep action evidence ahead of potentially large per-frame diagnostics.
+  const compacted = compact(result), receipt = {};
+  for (const key of ['ok', 'tool', 'error', 'category', 'hint', 'stateChanged', 'routeChanged', 'outcomeVerified', 'eventEvidence', 'nativeInput', 'urlAfter']) {
+    if (Object.hasOwn(compacted, key)) receipt[key] = compacted[key];
+  }
+  Object.assign(receipt, compacted);
   if (omitted.size) {
     receipt.transport_compacted = true;
     receipt.transport_compaction = { scope: 'action_receipt', omitted_fields: Array.from(omitted), omitted_element_count: Array.isArray(result.elements) ? result.elements.length : 0 };
@@ -1560,7 +1663,9 @@ async function handleRpc(message, context = createRpcContext(), transportSignal)
         protocolVersion: (context.protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(message.params?.protocolVersion) ? message.params.protocolVersion : LATEST_PROTOCOL_VERSION),
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: SERVER_NAME, title: 'Hx0 HawkEye Browser Automation & Security Testing', version: SERVER_VERSION },
-        instructions: 'Enable HawkEye Browser Automation MCP in the Hx0 HawkEye extension popup. Start with browser_snapshot, then prefer browser_find for a specific target and diff=true for incremental state; request boxes only for spatial reasoning. Use fresh refs and stable business ids; refresh the snapshot after navigation or a stale_ref error. The target field also accepts CSS and simple literal locators; locator strings are parsed, never evaluated as code. When an action fails with visibleCandidates, select a real visible candidate instead of guessing an old ID. browser_wait_for accepts text/textGone as competing conditions and time in seconds as the total timeout. browser_find accepts maxResults and distinguishes total match_count from returned_count. Use browser_fill_form for multiple known fields. Each MCP session has its own tab binding; same-tab writes are ordered and reads have bounded concurrency. Read context.next_page_token with the same tool and page_token alone to continue the immutable cached result within two minutes. Never repeat a write to obtain another output page. Numeric cursors above zero are rejected. Tools are filtered by the configured capability profile. Cancellation is best-effort and does not undo completed actions. For exact clicks put the accessible name in text (element is description-only). Mouse gestures accept button:left/right/middle and clickCount:1/2. Right-click a website row, take a fresh snapshot, then choose its menu item by ref; browser/OS native menus are not DOM-readable. browser_scroll auto/dom targets the nearest overflow container; wheel requests real Chrome mouse-wheel input and may activate the task. browser_click auto mode resolves the smallest real target and verifies route changes. Use browser_select_option for selects/comboboxes/custom dropdowns and never click a decorative arrow. For a custom first-party CAPTCHA, call browser_captcha_assist action=analyze and inspect its returned image; never hawkeye_evaluate or download the captcha img. Image codes: read the large dark characters only, then action=solve with authorized=true and answer. Sliders: inspect CSS geometry and ratioBasis (default track_minus_handle); null estimates are unresolved, never zero. metrics/dryRun plan without dragging. solve requires observed scoped acceptance, with verification and attempts. An emitted drag or closed dialog is not proof. Do not blindly repeat or cycle ratio bases. Third-party anti-bot challenges always require manual completion. Action demonstrations are OFF BY DEFAULT and separate from background mode and the built-in Agent toggle. Only when the user explicitly requests a demonstration/show actions/操作演示, call browser_action_demo with enabled=true, perform standard browser actions, then disable it with enabled=false. Omit enabled to inspect status. Never enable demonstrations just because a task is running or background mode is on. Default to ordinary foreground browser behavior. Only for an explicit user request such as background work / do not disturb browsing / 后台执行 / 不要干扰浏览, first call browser_tabs with action=background and enabled=true, optionally tabId; then snapshot the isolated muted task page. Subsequent calls use the task workspace and prefer inactive execution. Advanced page scripts, media control, fullscreen, dialogs, resize and explicit trusted/native input are available; necessary foreground interaction is allowed. Completing the authorized task takes priority over staying inactive. Use foreground capabilities when needed without an extra background-only approval; report actual effects. For evaluation that needs visibility use foreground=true. Media playback can borrow the task foreground, and fullscreen or explicit focus can remain visible. Browser permission errors remain errors, not background policy blocks. When the task finishes, call browser_tabs action=background enabled=false; result tabs remain open. No background request means keep ordinary mode. For public knowledge, use browser_search, browser_fetch, or browser_research. ' + SEARCH_OPERATOR_GUIDE + ' Active request replay and bounded fuzz testing require an explicitly authorized hawkeye_scope.',
+        instructions: TOOL_PROFILE.profile === 'observe'
+          ? 'Enable HawkEye Browser Automation MCP in the extension. This connection can observe the current page. Start with browser_snapshot. Set interactive_only=true to inventory controls in forms and lists. Use browser_find for specific text and browser_read_text for longer content. Continue cached output by sending only page_token to the same tool.'
+          : 'Enable HawkEye Browser Automation MCP in the Hx0 HawkEye extension popup. Start with browser_snapshot, then prefer browser_find for a specific target and diff=true for incremental state; request boxes only for spatial reasoning. Use fresh refs and stable business ids; refresh the snapshot after navigation or a stale_ref error. The target field also accepts CSS and simple literal locators; locator strings are parsed, never evaluated as code. When an action fails with visibleCandidates, select a real visible candidate instead of guessing an old ID. browser_wait_for accepts text/textGone as competing conditions and time in seconds as the total timeout. browser_find accepts maxResults and distinguishes total match_count from returned_count. Use browser_fill_form for multiple known fields. Each MCP session has its own tab binding; same-tab writes are ordered and reads have bounded concurrency. Read context.next_page_token with the same tool and page_token alone to continue the immutable cached result within two minutes. Never repeat a write to obtain another output page. Numeric cursors above zero are rejected. Tools are filtered by the configured capability profile. Cancellation is best-effort and does not undo completed actions. For exact clicks put the accessible name in text (element is description-only). Mouse gestures accept button:left/right/middle and clickCount:1/2. Right-click a website row, take a fresh snapshot, then choose its menu item by ref; browser/OS native menus are not DOM-readable. browser_scroll auto/dom targets the nearest overflow container; wheel requests real Chrome mouse-wheel input and may activate the task. browser_click auto mode resolves the smallest real target and verifies route changes. Use browser_select_option for selects/comboboxes/custom dropdowns and never click a decorative arrow. For a custom first-party CAPTCHA, call browser_captcha_assist action=analyze and inspect its returned image; never hawkeye_evaluate or download the captcha img. Image codes: read the large dark characters only, then action=solve with authorized=true and answer. Sliders: inspect CSS geometry and ratioBasis (default track_minus_handle); null estimates are unresolved, never zero. metrics/dryRun plan without dragging. solve requires observed scoped acceptance, with verification and attempts. An emitted drag or closed dialog is not proof. Do not blindly repeat or cycle ratio bases. Third-party anti-bot challenges always require manual completion. Action demonstrations are OFF BY DEFAULT and separate from background mode and the built-in Agent toggle. Only when the user explicitly requests a demonstration/show actions/操作演示, call browser_action_demo with enabled=true, perform standard browser actions, then disable it with enabled=false. Omit enabled to inspect status. Never enable demonstrations just because a task is running or background mode is on. Default to ordinary foreground browser behavior. Only for an explicit user request such as background work / do not disturb browsing / 后台执行 / 不要干扰浏览, first call browser_tabs with action=background and enabled=true, optionally tabId; then snapshot the isolated muted task page. Subsequent calls use the task workspace and prefer inactive execution. Advanced page scripts, media control, fullscreen, dialogs, resize and explicit trusted/native input are available; necessary foreground interaction is allowed. Completing the authorized task takes priority over staying inactive. Use foreground capabilities when needed without an extra background-only approval; report actual effects. For evaluation that needs visibility use foreground=true. Media playback can borrow the task foreground, and fullscreen or explicit focus can remain visible. Browser permission errors remain errors, not background policy blocks. When the task finishes, call browser_tabs action=background enabled=false; result tabs remain open. No background request means keep ordinary mode. For public knowledge, use browser_search, browser_fetch, or browser_research. ' + SEARCH_OPERATOR_GUIDE + ' Active request replay and bounded fuzz testing require an explicitly authorized hawkeye_scope.',
       });
     }
     if (method === 'ping') {
@@ -1608,6 +1713,11 @@ async function handleRpc(message, context = createRpcContext(), transportSignal)
           const bridgeInput = extensionToolInput(name, preparedInput);
           const initialResult = await callExtension(name, bridgeInput, { signal, hostId: context.hostId });
           signal.throwIfAborted();
+          if (name === 'browser_snapshot' && bridgeInput.interactive_only === true && initialResult?.ok !== false && initialResult?.interactive_only !== true) {
+            throw Object.assign(new Error('The extension did not return the requested interactive-only snapshot.'), {
+              category: 'invalid_observation_result', hint: 'Verify the loaded extension build and reconnect the MCP client.'
+            });
+          }
           const result = await completeNativeInput(name, bridgeInput, initialResult, signal, context.hostId);
           signal.throwIfAborted();
           const content = await toolResultContent(name, result, preparedInput, context);
@@ -1975,13 +2085,15 @@ const stdioInput = createBoundedInput((line) => {
     if (response && !stdioClosed) stdioWriter.send(response);
   }).catch((error) => stderr(error && error.stack || error)).finally(() => { stdioRequests -= 1; });
 }, closeStdio, { maxLineBytes: 12 * 1024 * 1024, maxBufferedBytes: 32 * 1024 * 1024 });
-// DeepSentry owns this bridge only when it supplies the parent PID.
+// Keep the host lifecycle hook when synchronizing this bridge with upstream.
 const ownedParentPID = Number(process.env.DEEPSENTRY_MCP_PARENT_PID || '');
 const ownedByDeepSentry = Number.isInteger(ownedParentPID) && ownedParentPID > 0 && ownedParentPID !== process.pid;
 if (ownedByDeepSentry) {
   const parentWatch = setInterval(() => {
     try { process.kill(ownedParentPID, 0); }
-    catch { shutdown(); process.exit(0); }
+    catch (error) {
+      if (error.code === 'ESRCH') { shutdown(); process.exit(0); }
+    }
   }, 1000);
   parentWatch.unref();
 }

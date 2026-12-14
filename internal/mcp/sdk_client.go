@@ -107,6 +107,10 @@ type sdkConnection struct {
 	hawkEyeInterceptArmed bool
 	hawkEyeCaptureOwned   bool
 	hawkEyeResizeChanged  bool
+	hawkEyeBackground     bool
+	hawkEyeDemo           bool
+	snapshotSchema        map[string]any
+	browser               hawkEyeBrowser
 	status                ServerStatus
 	resources             []ExternalResource
 	templates             []ExternalResourceTemplate
@@ -436,10 +440,10 @@ func (conn *sdkConnection) refreshCapabilities() error {
 				Server: conn.serverName, InputSchema: schema, Annotations: convertSDKToolAnnotations(tool.Annotations),
 			}
 			originalName := tool.Name
-			handler := func(args map[string]string) (string, error) {
-				return conn.callTool(originalName, schema, args)
+			handler := func(ctx context.Context, args map[string]string) (string, error) {
+				return conn.callTool(ctx, originalName, schema, args)
 			}
-			discovered = append(discovered, serverToolHandler{tool: external, handler: handler})
+			discovered = append(discovered, serverToolHandler{tool: external, runContext: handler})
 			toolCount++
 		}
 	}
@@ -459,6 +463,13 @@ func (conn *sdkConnection) refreshCapabilities() error {
 	}
 	conn.mu.Lock()
 	conn.hawkEye = hawkEye
+	conn.snapshotSchema = nil
+	for _, t := range discoveredTools {
+		if hawkEye && t.OriginalName == "browser_snapshot" && !t.Annotations.DestructiveHint &&
+			(!t.Annotations.Present || t.Annotations.ReadOnlyHint) {
+			conn.snapshotSchema = t.InputSchema
+		}
+	}
 	conn.fofaMap = fofaMap
 	conn.mu.Unlock()
 	globalRegistry.replaceServerHandlers(conn.serverName, discovered)
@@ -516,7 +527,7 @@ func (conn *sdkConnection) toolEnabled(name string) bool {
 	return !containsFold(conn.config.DisabledTools, name)
 }
 
-func (conn *sdkConnection) callTool(name string, schema map[string]interface{}, args map[string]string) (string, error) {
+func (conn *sdkConnection) callTool(task context.Context, name string, schema map[string]interface{}, args map[string]string) (string, error) {
 	conn.mu.RLock()
 	hawkEye := conn.hawkEye
 	fofaMap := conn.fofaMap
@@ -525,6 +536,18 @@ func (conn *sdkConnection) callTool(name string, schema map[string]interface{}, 
 	conn.mu.RUnlock()
 	if hawkEye {
 		args = applyHawkEyeCallDefaultsForSchema(name, schema, args)
+		if hawkEyeContinuationToken(args) == "" {
+			switch name {
+			case "browser_find":
+				if (strings.TrimSpace(args["text"]) == "") == (strings.TrimSpace(args["regex"]) == "") {
+					return "", errors.New("browser_find 需要在 text 和 regex 中选择一项，本次未查询")
+				}
+			case "browser_click":
+				if hawkEyeTruthy(args["exact"]) && strings.TrimSpace(args["text"]) == "" {
+					return "", errors.New("browser_click exact=true 需要 text=无障碍名称，本次未点击")
+				}
+			}
+		}
 	}
 	if fofaMap {
 		args = applyFofaMapCallDefaults(name, args)
@@ -543,53 +566,44 @@ func (conn *sdkConnection) callTool(name string, schema map[string]interface{}, 
 	if fofaMap {
 		deadline = FofaMapToolTimeout(name, deadline, toolTimeoutExplicit)
 	}
-	ctx, cancel := context.WithTimeout(baseCtx, deadline)
+	if err := baseCtx.Err(); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(task, deadline)
 	defer cancel()
+	stop := context.AfterFunc(baseCtx, cancel)
+	defer stop()
+	if hawkEye && hawkEyePageTool(name) && hawkEyeContinuationToken(args) == "" {
+		return conn.callBrowser(ctx, name, args, coerced)
+	}
 	result, err := conn.session.CallTool(ctx, &sdkmcp.CallToolParams{Name: name, Arguments: coerced})
 	if err != nil {
 		return "", err
 	}
+	return conn.renderResult(name, args, result, hawkEye)
+}
+
+func (conn *sdkConnection) renderResult(name string, args map[string]string, result *sdkmcp.CallToolResult, hawkEye bool) (string, error) {
 	if result == nil {
 		return "", fmt.Errorf("MCP 工具 %s 未返回结果", name)
 	}
-	out := formatMCPContent(result.Content, result.StructuredContent)
+	// Format once: decoding an image also creates its attachment on disk.
+	var out string
 	if hawkEye {
 		out = formatHawkEyeMCPContent(name, result.Content, result.StructuredContent, args)
+	} else {
+		out = formatMCPContent(result.Content, result.StructuredContent)
 	}
 	if result.IsError {
 		if hawkEye && hawkEyeStaleNavigateError(name, out) {
-			urlValue := strings.TrimSpace(args["url"])
-			if urlValue != "" {
-				recoveryCtx, recoveryCancel := context.WithTimeout(baseCtx, minMCPDuration(deadline, 35*time.Second))
-				recovered, recoveryErr := conn.session.CallTool(recoveryCtx, &sdkmcp.CallToolParams{
-					Name: "browser_tabs",
-					Arguments: map[string]any{
-						"action": "new", "url": urlValue, "active": true, "bind": true,
-					},
-				})
-				recoveryCancel()
-				if recoveryErr == nil && recovered != nil && !recovered.IsError {
-					recoveryOut := formatMCPContent(recovered.Content, recovered.StructuredContent)
-					return "DeepSentry 已自动修复 HawkEye 陈旧标签绑定：新建目标页、置为活动并绑定到 MCP。\n" + recoveryOut + "\n下一步直接用 browser_find 定位文本，或 browser_snapshot 取得交互 ref。", nil
-				}
-				recoveryWhy := "未返回可用结果"
-				if recoveryErr != nil {
-					recoveryWhy = recoveryErr.Error()
-				}
-				return "MCP 工具返回可修正错误:\n" + out + "\nDeepSentry 尝试自动重建并绑定标签页失败: " + recoveryWhy, nil
-			}
+			out += "\n原标签已失效。先 browser_tabs action=list，再按任务目标选择页面。未新建标签、切到前台或重放导航。"
 		}
 		return "MCP 工具返回可修正错误:\n" + out, nil
 	}
-	conn.recordHawkEyeState(name, args)
-	return out, nil
-}
-
-func minMCPDuration(left, right time.Duration) time.Duration {
-	if left > 0 && left < right {
-		return left
+	if hawkEye && hawkEyeContinuationToken(args) == "" {
+		conn.recordHawkEyeState(name, args)
 	}
-	return right
+	return out, nil
 }
 
 func applyHawkEyeCallDefaults(name string, args map[string]string) map[string]string {
@@ -679,6 +693,14 @@ func applyHawkEyeCallDefaultsForSchema(name string, schema map[string]interface{
 	if !ok {
 		return defaults
 	}
+	if name == "browser_find" && args["limit"] == "" {
+		if _, modern := properties["maxResults"]; modern {
+			delete(defaults, "limit")
+			if _, explicit := args["maxResults"]; !explicit {
+				defaults["maxResults"] = "12"
+			}
+		}
+	}
 	for key := range defaults {
 		if _, explicit := args[key]; explicit {
 			continue
@@ -727,6 +749,7 @@ func compactHawkEyeMCPOutput(name, output string) string {
 }
 
 func formatHawkEyeMCPContent(name string, contents []sdkmcp.Content, structured any, args map[string]string) string {
+	contents = compactHawkEyePagedContent(name, contents, structured)
 	dumpStructured := structured
 	hasText, textDuplicatesStructured := false, false
 	structuredJSON, _ := json.Marshal(structured)
@@ -795,6 +818,14 @@ func (conn *sdkConnection) recordHawkEyeState(name string, args map[string]strin
 		conn.hawkEyeCaptureOwned = true
 	case "hawkeye_capture_stop":
 		conn.hawkEyeCaptureOwned = false
+	case "browser_tabs":
+		if hawkEyeArg(args, "action") == "background" && args["enabled"] != "" {
+			conn.hawkEyeBackground = hawkEyeTruthy(args["enabled"])
+		}
+	case "browser_action_demo":
+		if args["enabled"] != "" {
+			conn.hawkEyeDemo = hawkEyeTruthy(args["enabled"])
+		}
 	case "browser_resize":
 		if hawkEyeArg(args, "action") == "reset" {
 			conn.hawkEyeResizeChanged = false
@@ -1311,8 +1342,9 @@ func cleanupHawkEyeConnectionState(conn *sdkConnection) {
 	}
 	conn.mu.RLock()
 	intercept, capture, resized := conn.hawkEyeInterceptArmed, conn.hawkEyeCaptureOwned, conn.hawkEyeResizeChanged
+	background, demo := conn.hawkEyeBackground, conn.hawkEyeDemo
 	conn.mu.RUnlock()
-	if !intercept && !capture && !resized {
+	if !intercept && !capture && !resized && !background && !demo {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
@@ -1330,6 +1362,12 @@ func cleanupHawkEyeConnectionState(conn *sdkConnection) {
 	}
 	if resized {
 		call("browser_resize", map[string]any{"action": "reset"})
+	}
+	if demo {
+		call("browser_action_demo", map[string]any{"enabled": false})
+	}
+	if background {
+		call("browser_tabs", map[string]any{"action": "background", "enabled": false})
 	}
 }
 

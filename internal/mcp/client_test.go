@@ -140,7 +140,7 @@ func TestMCPProcessEnvironmentDoesNotImplicitlyInheritCredentials(t *testing.T) 
 }
 
 func TestRegistryCanonicalNamesAvoidCrossServerToolCollisions(t *testing.T) {
-	r := &Registry{tools: map[string]*ExternalTool{}, handlers: map[string]ToolHandler{}, aliases: map[string]string{}, ambiguous: map[string]bool{}}
+	r := NewRegistry()
 	handler := func(map[string]string) (string, error) { return "ok", nil }
 	r.registerServerHandler("alpha", ExternalTool{Name: "search", OriginalName: "search", Server: "alpha"}, handler)
 	if _, _, ok := r.Get("search"); !ok {
@@ -162,7 +162,7 @@ func TestRegistryCanonicalNamesAvoidCrossServerToolCollisions(t *testing.T) {
 }
 
 func TestRegistryCanonicalizesUnsafeAndLongNamesWithoutCollision(t *testing.T) {
-	r := &Registry{tools: map[string]*ExternalTool{}, handlers: map[string]ToolHandler{}, aliases: map[string]string{}, ambiguous: map[string]bool{}}
+	r := NewRegistry()
 	handler := func(map[string]string) (string, error) { return "ok", nil }
 	first := r.registerServerHandler("docs.server", ExternalTool{Name: "read/file", OriginalName: "read/file", Server: "docs.server"}, handler)
 	second := r.registerServerHandler("docs.server", ExternalTool{Name: "read.file", OriginalName: "read.file", Server: "docs.server"}, handler)
@@ -184,7 +184,7 @@ func TestRegistryCanonicalizesUnsafeAndLongNamesWithoutCollision(t *testing.T) {
 }
 
 func TestRegistryReplacesServerToolsAtomically(t *testing.T) {
-	r := &Registry{tools: map[string]*ExternalTool{}, handlers: map[string]ToolHandler{}, aliases: map[string]string{}, ambiguous: map[string]bool{}}
+	r := NewRegistry()
 	handler := func(map[string]string) (string, error) { return "ok", nil }
 	r.registerServerHandler("alpha", ExternalTool{Name: "old", OriginalName: "old", Server: "alpha"}, handler)
 	r.replaceServerHandlers("alpha", []serverToolHandler{{tool: ExternalTool{Name: "new", OriginalName: "new", Server: "alpha"}, handler: handler}})

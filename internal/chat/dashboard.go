@@ -40,7 +40,7 @@ func FormatDashboard(allowExec bool) string {
 	lines := []string{
 		fmt.Sprintf("DeepSentry %s", ui.Version),
 		"深海哨兵 · AI 驱动的安全应急与智能运维 Agent",
-		fmt.Sprintf("Build · %s · %s", firstNonEmpty(ui.BuildTime, "dev"), ui.StudioName),
+		fmt.Sprintf("Build•%s · %s", firstNonEmpty(ui.BuildTime, "dev"), ui.StudioName),
 		ui.StudioSiteLine,
 		"",
 		"环境 · " + fmt.Sprintf("%s/%s · %s", runtime.GOOS, runtime.GOARCH, username),
@@ -77,7 +77,7 @@ func (s *Service) helpText(c config.ChatChannel) string {
 	b.WriteString("模型 · " + firstNonEmpty(cfg.ModelDisplayInfo(), "-") + "\n")
 	b.WriteString("连接 · " + connectionSummary(cfg) + "\n")
 	if allow {
-		b.WriteString("同一私聊会自动续聊；最多 5 路并发，会话互不打断。\n")
+		fmt.Fprintf(&b, "同一私聊会自动续聊，最多 %d 路并发，会话互不打断。\n", s.cfg.MaxConcurrent)
 	} else {
 		b.WriteString("当前只能查询，扫码窗口勾选执行权限后可对话。\n")
 	}
@@ -85,7 +85,9 @@ func (s *Service) helpText(c config.ChatChannel) string {
 	b.WriteString("说「切换会话」查看并恢复近期对话\n")
 	b.WriteString("/ds new 或 /new 新开对话\n")
 	b.WriteString("/stop 停止当前对话的执行和排队任务\n")
-	b.WriteString("/ds status 看进度\n")
+	b.WriteString("/jobs [页码] 查看当前会话的任务和队列\n")
+	b.WriteString("/status [任务ID] 看进度，优先显示执行中的任务\n")
+	b.WriteString("/cancel 任务ID 只停止指定任务\n")
 	b.WriteString("/steer 补充内容 在执行中追加指令\n")
 	b.WriteString("/delivery 看投递状态，/retry 投递ID 重发失败部分\n")
 	b.WriteString("可发送图片或语音；原始语音需要配置转写服务。\n")

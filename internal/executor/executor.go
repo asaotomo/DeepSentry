@@ -25,6 +25,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
 )
 
@@ -43,6 +44,7 @@ type outputCollector struct {
 type streamingOutputWriter struct {
 	mu        sync.Mutex
 	pending   []byte
+	skipping  bool
 	collector *outputCollector
 	onLine    func(string)
 }
@@ -63,27 +65,50 @@ func (w *streamingOutputWriter) flush() {
 
 func (w *streamingOutputWriter) consume(p []byte, flush bool) {
 	w.mu.Lock()
-	w.pending = append(w.pending, p...)
 	var emitted []string
-	for {
-		end := bytes.IndexByte(w.pending, '\n')
-		if end < 0 {
-			break
+	emit := func(clipped bool) {
+		raw := w.pending
+		w.pending = w.pending[:0]
+		if clipped {
+			// A partial UTF-8 sequence at the byte limit must not cause
+			// Windows to interpret an entire UTF-8 line as GBK.
+			raw = trimIncompleteUTF8(raw)
 		}
-		raw := append([]byte(nil), w.pending[:end+1]...)
-		w.pending = w.pending[end+1:]
-		if line := normalizeLocalOutputLine(raw); line != "" {
-			w.collector.appendLine(line)
+		line := normalizeLocalOutputLine(raw)
+		w.collector.appendLine(line)
+		if clipped {
+			w.collector.truncated = true
+			line = safeUTF8BytePrefix(line, w.collector.maxBytes) + "…(单行输出已截断)\n"
+		}
+		if w.onLine != nil && line != "" {
 			emitted = append(emitted, line)
 		}
 	}
-	if flush && len(w.pending) > 0 {
-		raw := append([]byte(nil), w.pending...)
-		w.pending = nil
-		if line := normalizeLocalOutputLine(raw); line != "" {
-			w.collector.appendLine(line)
-			emitted = append(emitted, line)
+
+	// Only search incoming bytes. A process writing a continuous line
+	// cannot grow pending beyond the configured output budget. Keep draining
+	// after the first overflow and resume callbacks on the next line.
+	for len(p) > 0 && (w.onLine != nil || !w.collector.truncated) {
+		end := bytes.IndexByte(p, '\n')
+		part := p
+		if end >= 0 {
+			part = p[:end+1]
 		}
+		p = p[len(part):]
+		if !w.skipping {
+			n := min(len(part), w.collector.maxBytes-len(w.pending))
+			w.pending = append(w.pending, part[:n]...)
+			w.skipping = n < len(part)
+			if w.skipping || end >= 0 {
+				emit(w.skipping)
+			}
+		}
+		if end >= 0 {
+			w.skipping = false
+		}
+	}
+	if flush && len(w.pending) > 0 {
+		emit(false)
 	}
 	w.mu.Unlock()
 
@@ -94,6 +119,18 @@ func (w *streamingOutputWriter) consume(p []byte, flush bool) {
 	}
 }
 
+func trimIncompleteUTF8(raw []byte) []byte {
+	for i := len(raw) - 1; i >= 0 && i >= len(raw)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(raw[i]) {
+			if !utf8.FullRune(raw[i:]) && utf8.Valid(raw[:i]) {
+				return raw[:i]
+			}
+			break
+		}
+	}
+	return raw
+}
+
 func normalizeLocalOutputLine(raw []byte) string {
 	line := string(raw)
 	if runtime.GOOS == "windows" {
@@ -102,6 +139,12 @@ func normalizeLocalOutputLine(raw []byte) string {
 	line = strings.ReplaceAll(line, "Active code page: 65001\r\n", "")
 	line = strings.ReplaceAll(line, "Active code page: 65001\n", "")
 	return line
+}
+
+// Decode BOM-marked text before line splitting. UTF-16 newlines span two
+// bytes and may straddle writes. Unmarked streams keep the per-line fallback.
+func windowsOutputWriter(dst io.Writer) io.WriteCloser {
+	return transform.NewWriter(dst, unicode.BOMOverride(transform.Nop))
 }
 
 // Modern Windows tools often emit UTF-8 even when legacy cmd tools use GBK.
@@ -161,9 +204,15 @@ func safeUTF8BytePrefix(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	end := maxBytes
-	for end > 0 && !utf8.ValidString(s[:end]) {
-		end--
+	// Scan once even when arbitrary binary output contains an invalid byte
+	// near the start of a large buffer.
+	end := 0
+	for end < maxBytes {
+		r, n := utf8.DecodeRuneInString(s[end:maxBytes])
+		if r == utf8.RuneError && n == 1 {
+			break
+		}
+		end += n
 	}
 	return s[:end]
 }
@@ -259,6 +308,8 @@ func InitWithConsoleAuth(cfg config.Config, auth ConsoleAuthPrompt) error {
 
 type LocalExecutor struct{}
 
+var errCommandStopped = fmt.Errorf("命令已按用户请求中断: %w", context.Canceled)
+
 func (l *LocalExecutor) Run(cmdStr string) (string, error) {
 	return l.RunWithStreaming(cmdStr, nil)
 }
@@ -268,6 +319,9 @@ func (l *LocalExecutor) RunWithStreaming(cmdStr string, onLine func(string)) (st
 }
 
 func (l *LocalExecutor) RunWithStreamingAndStop(cmdStr string, onLine func(string), stop <-chan struct{}) (string, error) {
+	if isStopped(stop) {
+		return "", errCommandStopped
+	}
 	// 1. 清洗 local_run 标记
 	cmdStr = strings.TrimSpace(cmdStr)
 	cmdStr = strings.TrimPrefix(cmdStr, "local_run ")
@@ -277,12 +331,11 @@ func (l *LocalExecutor) RunWithStreamingAndStop(cmdStr string, onLine func(strin
 
 	// 2. 拦截 download/upload
 	if strings.HasPrefix(cmdStr, "download ") || strings.HasPrefix(cmdStr, "upload ") {
-		action, src, dst, ok := parseTransferCommand(cmdStr)
+		_, src, dst, ok := parseTransferCommand(cmdStr)
 		if !ok {
 			return "", fmt.Errorf("用法错误: transfer <src> <dst>")
 		}
-		_ = action
-		return copyLocalFile(src, dst)
+		return copyLocalFileWithStop(src, dst, stop)
 	}
 
 	if guidance, blocked := blockRawSSHLikeCommand(cmdStr); blocked {
@@ -580,27 +633,7 @@ func runLocalShellCommandWithStop(cmdStr string, onLine func(string), stop <-cha
 		}()
 	}
 	defer cancel()
-	var cmd *exec.Cmd
-
-	_, _, isPowerShell := splitPowerShellLauncher(cmdStr)
-
-	if runtime.GOOS == "windows" {
-		if isPowerShell {
-			shell, script := parsePowerShellCommand(cmdStr)
-			lowerScript := strings.ToLower(script)
-			if strings.HasPrefix(lowerScript, "-encodedcommand ") {
-				cmd = exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", strings.TrimSpace(script[len("-encodedcommand "):]))
-			} else {
-				cmd = exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-Command", script)
-			}
-		} else {
-			// /d disables AutoRun. /s strips only the quote pair Go adds around
-			// this argument, so quotes inside the user's command survive.
-			cmd = exec.CommandContext(ctx, "cmd", "/d", "/s", "/c", cmdStr)
-		}
-	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", cmdStr)
-	}
+	cmd := localShellCommand(ctx, cmdStr)
 	configureCommandProcessGroup(cmd)
 	if stop != nil {
 		cmd.Cancel = func() error {
@@ -612,23 +645,42 @@ func runLocalShellCommandWithStop(cmdStr string, onLine func(string), stop <-cha
 	collector := newOutputCollector(effectiveMaxOutputBytes())
 	stream := newStreamingOutputWriter(collector, onLine)
 	cmd.Stdout = stream
-	cmd.Stderr = stream
+	var decoder io.WriteCloser
+	if runtime.GOOS == "windows" {
+		decoder = windowsOutputWriter(stream)
+		cmd.Stdout = decoder
+	}
+	// Use one pipe so the two streams share a single ordered decoder.
+	cmd.Stderr = cmd.Stdout
 	// A background service may inherit stdout/stderr after the foreground shell
 	// has exited. Give normal commands time to drain, then close inherited pipes
 	// instead of blocking the Agent forever.
 	cmd.WaitDelay = 250 * time.Millisecond
+	// The watcher may not have been scheduled yet, so also check the stop
+	// channel synchronously before starting any child.
+	if isStopped(stop) || ctx.Err() != nil {
+		return "", errCommandStopped
+	}
 	if err := cmd.Start(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return "", errCommandStopped
+		}
 		return "", err
 	}
 	err := cmd.Wait()
-	stream.flush()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		// The foreground shell exited successfully; only an inherited pipe from
 		// a background child exceeded the bounded drain window.
 		err = nil
 	}
+	if decoder != nil {
+		if closeErr := decoder.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	stream.flush()
 	if ctx.Err() != nil {
-		return strings.TrimSpace(collector.result()), fmt.Errorf("命令已按用户请求中断")
+		return strings.TrimSpace(collector.result()), errCommandStopped
 	}
 	return strings.TrimSpace(collector.result()), err
 }
@@ -663,18 +715,20 @@ func splitPowerShellLauncher(cmdStr string) (shell, script string, ok bool) {
 func stripPowerShellLauncherFlags(script string) string {
 	for {
 		script = strings.TrimSpace(script)
-		lower := strings.ToLower(script)
-		switch {
-		case strings.HasPrefix(lower, "-noprofile"):
-			script = script[len("-noprofile"):]
-		case strings.HasPrefix(lower, "-noninteractive"):
-			script = script[len("-noninteractive"):]
-		case strings.HasPrefix(lower, "-nologo"):
-			script = script[len("-nologo"):]
-		case strings.HasPrefix(lower, "-command "):
-			return strings.TrimSpace(script[len("-command "):])
-		case strings.HasPrefix(lower, "-c "):
-			return strings.TrimSpace(script[len("-c "):])
+		end := strings.IndexAny(script, " \t\r\n")
+		if end < 0 {
+			end = len(script)
+		}
+		switch strings.ToLower(script[:end]) {
+		case "-noprofile", "-noninteractive", "-nologo":
+			script = script[end:]
+		case "-command", "-c":
+			return strings.TrimSpace(script[end:])
+		case "-encodedcommand":
+			if end == len(script) {
+				return script
+			}
+			return "-EncodedCommand " + strings.TrimSpace(script[end:])
 		default:
 			return script
 		}
@@ -785,6 +839,10 @@ func (l *LocalExecutor) ListTargetDir(path string) ([]string, error) {
 }
 
 func copyLocalFile(src, dst string) (string, error) {
+	return copyLocalFileWithStop(src, dst, nil)
+}
+
+func copyLocalFileWithStop(src, dst string, stop <-chan struct{}) (string, error) {
 	src = expandLocalPath(src)
 	dst = expandLocalPath(dst)
 
@@ -794,32 +852,67 @@ func copyLocalFile(src, dst string) (string, error) {
 	}
 	defer sourceFile.Close()
 
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return "", fmt.Errorf("创建目录失败: %v", err)
-	}
-	destFile, err := createPrivateOutputFile(dst)
+	sourceInfo, err := sourceFile.Stat()
 	if err != nil {
-		return "", fmt.Errorf("创建目标文件失败: %v", err)
+		return "", err
 	}
-	defer destFile.Close()
-
-	n, err := io.Copy(destFile, sourceFile)
+	if destInfo, e := os.Lstat(dst); e == nil {
+		if !destInfo.Mode().IsRegular() {
+			return "", fmt.Errorf("目标不是普通文件，未执行覆盖")
+		}
+		if os.SameFile(sourceInfo, destInfo) {
+			return "", fmt.Errorf("源文件与目标文件相同，未执行复制")
+		}
+	} else if !os.IsNotExist(e) {
+		return "", fmt.Errorf("检查目标文件失败: %w", e)
+	}
+	n, err := stageLocalCopy(sourceFile, dst, stop)
 	if err != nil {
-		return "", fmt.Errorf("复制失败: %v", err)
+		return "", fmt.Errorf("复制失败: %w", err)
 	}
 	return fmt.Sprintf("%s文件传输成功 (Bytes: %d): %s -> %s", ui.Prefix("✅", "[OK]"), n, src, dst), nil
 }
 
-func createPrivateOutputFile(path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+type stoppableCopyReader struct {
+	reader io.Reader
+	stop   <-chan struct{}
+}
+
+func (r stoppableCopyReader) Read(p []byte) (int, error) {
+	if isStopped(r.stop) {
+		return 0, errCommandStopped
+	}
+	return r.reader.Read(p)
+}
+
+// Publish only a complete copy. Keep the previous destination intact when
+// the user stops a transfer, a read fails or the disk fills up.
+func stageLocalCopy(src io.Reader, dst string, stop <-chan struct{}) (int64, error) {
+	if isStopped(stop) {
+		return 0, errCommandStopped
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return 0, fmt.Errorf("创建目录失败: %w", err)
+	}
+	temp, err := os.CreateTemp(filepath.Dir(dst), ".deepsentry-copy-*.tmp")
 	if err != nil {
-		return nil, err
+		return 0, fmt.Errorf("创建临时文件失败: %w", err)
 	}
-	if err := file.Chmod(0o600); err != nil {
-		_ = file.Close()
-		return nil, err
+	defer os.Remove(temp.Name())
+	n, err := io.Copy(temp, stoppableCopyReader{reader: src, stop: stop})
+	if err == nil {
+		err = temp.Sync()
 	}
-	return file, nil
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return n, err
+	}
+	if isStopped(stop) {
+		return n, errCommandStopped
+	}
+	return n, replaceDownloadedFile(temp.Name(), dst)
 }
 
 // ==========================================
@@ -1339,8 +1432,14 @@ func (s *SSHExecutor) RunWithStreamingAndStop(cmdStr string, onLine func(string)
 }
 
 func (s *SSHExecutor) run(cmdStr string, retryOnWriteFailure bool, onLine func(string), stop <-chan struct{}) (string, error) {
+	if isStopped(stop) {
+		return "", errCommandStopped
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if isStopped(stop) {
+		return "", errCommandStopped
+	}
 
 	cmdStr = normalizeRemoteCommand(cmdStr)
 	if CommandUsesSudo(cmdStr) {

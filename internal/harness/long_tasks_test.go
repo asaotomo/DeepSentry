@@ -2,10 +2,84 @@ package harness
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"ai-edr/internal/executor"
 )
+
+func TestWorkflowCorruptCheckpointRequiresExplicitReset(t *testing.T) {
+	for name, damage := range map[string]func(*sessionWorkflow){
+		"negative cursor": func(w *sessionWorkflow) { w.Cursor = -1 },
+		"past end":        func(w *sessionWorkflow) { w.Cursor = len(w.Nodes) + 1 },
+		"skipped":         func(w *sessionWorkflow) { w.Cursor = 1 },
+		"status":          func(w *sessionWorkflow) { w.Nodes[1].Status = "done" },
+		"duplicate":       func(w *sessionWorkflow) { w.Nodes[1].ID = w.Nodes[0].ID },
+		"truncated":       func(w *sessionWorkflow) { w.Nodes = w.Nodes[:2] },
+		"unknown":         func(w *sessionWorkflow) { w.Name = "unknown" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, _ := workflowTemplate("web_inspect")
+			damage(&w)
+			raw, err := json.Marshal(w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &AgentState{WorkContext: map[string]string{workflowContextKey: string(raw)}}
+			if !strings.Contains(s.workContextPrompt(), invalidWorkflowMessage) ||
+				s.completeWorkflowNode("proof") != invalidWorkflowMessage ||
+				s.startWorkflow("web_inspect", "", false) != invalidWorkflowMessage ||
+				s.WorkContext[workflowContextKey] != string(raw) {
+				t.Fatal("damaged progress silently accepted or overwritten")
+			}
+			if msg := s.startWorkflow("web_inspect", "", true); msg != "" || !strings.Contains(s.workContextPrompt(), "[当前] fetch") {
+				t.Fatalf("explicit reset failed: %s", msg)
+			}
+		})
+	}
+}
+
+func TestWorkflowRestoreUsesTemplateAndBoundsEvidence(t *testing.T) {
+	w, _ := workflowTemplate("web_inspect")
+	w.Cursor = 1
+	w.Nodes[0].Status, w.Nodes[0].Evidence = "done", strings.Repeat("证", 700)
+	w.Nodes[1].Title, w.Nodes[1].Evidence = "stale title", "stale evidence"
+	raw, err := json.Marshal(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &AgentState{WorkContext: map[string]string{workflowContextKey: string(raw), "goal": strings.Repeat("字", 2500), "unrecognized": "stale field"}}
+	prompt := s.workContextPrompt()
+	if !strings.Contains(prompt, "[当前] verify 用截图") || strings.Contains(prompt, "stale") ||
+		!strings.Contains(prompt, strings.Repeat("证", 500)) || strings.Contains(prompt, strings.Repeat("证", 501)) ||
+		strings.Count(prompt, "字") != 1500 || !utf8.ValidString(prompt) {
+		t.Fatal("restored workflow was not bounded or validated")
+	}
+}
+
+func TestWaitStoppedBeforeReadyFileCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "complete")
+	if err := os.WriteFile(path, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	close(stop)
+	step := &StepContext{Stop: stop, Executor: &executor.LocalExecutor{}}
+	action := &AgentAction{ToolArgs: map[string]string{"mode": "file_ready", "path": path, "expected_size": "3", "stable_sec": "0"}}
+	var result struct {
+		Ready  bool
+		Reason string
+		Checks int
+	}
+	out, _, _ := strings.Cut(handleTaskWait(step, action).Output, "\n")
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Ready || result.Reason != "cancelled" || result.Checks != 0 {
+		t.Fatalf("cancelled wait performed work: %s", out)
+	}
+}
 
 func TestTaskContextSurvivesRestoreAndPrompt(t *testing.T) {
 	state := NewAgentStateWithSession(t.TempDir(), "session_long_test")

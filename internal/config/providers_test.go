@@ -57,8 +57,8 @@ func TestApplyProviderDefaultsLatestChineseVisionModels(t *testing.T) {
 		url      string
 	}{
 		{"deepseek", "deepseek-flash", "https://api.deepseek.com/chat/completions"},
-		{"glm", "glm-5.3-flash", "https://open.bigmodel.cn/api/paas/v4/chat/completions"},
-		{"minimax", "MiniMax-M3", "https://api.minimax.cn/v1/chat/completions"},
+		{"glm", "glm-5.4", "https://open.bigmodel.cn/api/paas/v4/chat/completions"},
+		{"minimax", "MiniMax-M4", "https://api.minimax.cn/v1/chat/completions"},
 		{"mimo", "mimo-v2.6-pro", "https://token-plan-cn.xiaomimimo.com/v1/chat/completions"},
 	}
 	for _, test := range tests {
@@ -82,13 +82,13 @@ func TestProviderDefaultsChineseOpenAICompatible(t *testing.T) {
 		urlPart  string
 		model    string
 	}{
-		{"qwen", "dashscope.aliyuncs.com", "qwen3.8-max"},
+		{"qwen", "dashscope.aliyuncs.com", "qwen4-max"},
 		{"qianfan", "qianfan.baidubce.com", "qianfan-code-latest"},
 		{"volcengine", "ark.cn-beijing.volces.com", "ark-code-latest"},
-		{"hunyuan", "tokenhub.tencentmaas.com", "hy4-preview"},
-		{"tencent_hy", "tokenhub.tencentmaas.com", "hy4-preview"},
-		{"teleai", "ctyun.cn", "GLM-5-Pro"},
-		{"ctyun", "ctyun.cn", "GLM-5-Pro"},
+		{"hunyuan", "tokenhub.tencentmaas.com", "hy4"},
+		{"tencent_hy", "tokenhub.tencentmaas.com", "hy4"},
+		{"teleai", "ai.ctaigw.cn", "GLM-5.2"},
+		{"ctyun", "ai.ctaigw.cn", "GLM-5.2"},
 	}
 	for _, tc := range cases {
 		cfg := &Config{Provider: tc.provider}
@@ -166,11 +166,11 @@ func TestProviderDefaultsOfficialLatestModels(t *testing.T) {
 		urlPart  string
 		protocol string
 	}{
-		{"openai", "gpt-6.2-astra", "api.openai.com/v1", ProtocolOpenAIResponses},
+		{"openai", "gpt-6.3-astra", "api.openai.com/v1", ProtocolOpenAIResponses},
 		{"anthropic", "claude-opus-5-5", "api.anthropic.com/v1", ProtocolAnthropicMessages},
-		{"google", "gemini-3.8-flash", "generativelanguage.googleapis.com/v1beta/openai", ProtocolOpenAIChat},
-		{"qwen", "qwen3.8-max", "dashscope.aliyuncs.com/compatible-mode/v1", ProtocolOpenAIChat},
-		{"hunyuan", "hy4-preview", "tokenhub.tencentmaas.com/v1", ProtocolOpenAIChat},
+		{"google", "gemini-4-hydrogen", "generativelanguage.googleapis.com/v1beta/openai", ProtocolOpenAIChat},
+		{"qwen", "qwen4-max", "dashscope.aliyuncs.com/compatible-mode/v1", ProtocolOpenAIChat},
+		{"hunyuan", "hy4", "tokenhub.tencentmaas.com/v1", ProtocolOpenAIChat},
 		{"xai", "grok-4.7", "api.x.ai/v1", ProtocolOpenAIChat},
 	}
 	for _, test := range tests {
@@ -276,7 +276,7 @@ func TestProtocolEndpointRouting(t *testing.T) {
 }
 func TestModelSuggestionsExcludeRetiredAndUnverifiedIDs(t *testing.T) {
 	openai := ProviderModelSuggestions("openai")
-	if !slices.Equal(openai, []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"}) {
+	if !slices.Equal(openai, []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"}) {
 		t.Fatalf("openai suggestions=%v", openai)
 	}
 	for _, id := range openai {
@@ -293,7 +293,7 @@ func TestModelSuggestionsExcludeRetiredAndUnverifiedIDs(t *testing.T) {
 		t.Fatalf("xai suggestions=%v", xai)
 	}
 	ids := ProviderModelSuggestions("anthropic")
-	if len(ids) < 4 || ids[0] != "claude-opus-5-5" || ids[1] != "claude-fable-5-1" {
+	if len(ids) < 4 || ids[0] != "claude-opus-5-5" || ids[1] != "claude-fable-5-2" {
 		t.Fatal(ids)
 	}
 	for _, id := range ProviderModelSuggestions("deepseek") {

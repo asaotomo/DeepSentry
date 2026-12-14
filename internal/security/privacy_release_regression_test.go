@@ -61,3 +61,19 @@ func TestAuditRedactionIncludesNestedConfiguredCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditRedactionProtectsSettingsAndIntegrationValues(t *testing.T) {
+	previous := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = previous })
+	config.GlobalConfig = config.Config{
+		BalanceQuery:     config.BalanceQueryConfig{Headers: map[string]string{"X-Billing": "demo-billing", "Content-Type": "application/json"}},
+		MCPServerConfigs: []config.MCPServerConfig{{Headers: map[string]string{"Authorization": "Bearer demo-integration"}}},
+		Chat:             config.ChatConfig{Channels: []config.ChatChannel{{AppSecret: "demo-bot"}}},
+	}
+	for _, input := range []string{"把 API Key 换为 demo-new-value", "密码改成 demo-future", "使用 sk-" + strings.Repeat("z", 25), "demo-billing demo-integration demo-bot"} {
+		out := RedactSensitiveText(input + "，保留 application/json")
+		if strings.Contains(out, "demo-") || strings.Contains(out, "zzzz") || !strings.Contains(out, "保留 application/json") {
+			t.Fatal("displayed a secret or removed ordinary text")
+		}
+	}
+}

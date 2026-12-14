@@ -72,6 +72,13 @@ type Model struct {
 }
 
 func ListModels(ctx context.Context, provider, base, key string) ([]Model, error) {
+	if provider == "compatible" && base != "" {
+		_, normalized, err := deploymentCatalogAddress(provider, "", base)
+		if err != nil {
+			return nil, err
+		}
+		base = normalized
+	}
 	return listModels(ctx, provider, base, key, nil)
 }
 
@@ -89,6 +96,10 @@ func listModels(ctx context.Context, provider, base, key string, transport http.
 			return nil, err
 		}
 		base = normalized
+	}
+	base, rawQuery, hasQuery := strings.Cut(base, "?")
+	if hasQuery && (!catalogVersionQuery.MatchString(rawQuery) || provider == "ollama" || provider == "lmstudio" || provider == "llamacpp" || provider == "xai") {
+		return nil, errors.New("模型地址无法用于目录查询")
 	}
 	c, err := newClient(provider, base, key)
 	if err != nil {
@@ -112,6 +123,12 @@ func listModels(ctx context.Context, provider, base, key string, transport http.
 		path = "/models/user"
 	}
 	for range 100 {
+		if hasQuery {
+			if query == nil {
+				query = make(url.Values)
+			}
+			query.Set("api-version", strings.TrimPrefix(rawQuery, "api-version="))
+		}
 		data, err := c.catalogJSON(ctx, path, query)
 		if err != nil {
 			return nil, err
@@ -124,6 +141,7 @@ func listModels(ctx context.Context, provider, base, key string, transport http.
 			page, query, err = anthropicPage(data)
 		default:
 			page, err = compatibleModels(provider, data)
+			query = nil
 		}
 		if err != nil {
 			return nil, err

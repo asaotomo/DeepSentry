@@ -359,3 +359,10 @@ func TestStartupInfoShowsInViewport(t *testing.T) {
 		t.Fatalf("viewport should render startup banner, got %q", view)
 	}
 }
+
+func TestUltimateBuildLabel(t *testing.T) {
+	out := renderWelcomeBanner(StartupInfo{Version: "2.0.7", BuildTime: "2026-12-14-Ultimate"}, ChromeContentWidth(120))
+	if !strings.Contains(stripANSIForTest(out), "Build•2026-12-14-Ultimate") {
+		t.Fatal("welcome screen lost the release identifier")
+	}
+}

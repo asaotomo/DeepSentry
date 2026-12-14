@@ -1,19 +1,19 @@
 # DeepSentry 配置示例 — 复制为 config.yaml 后修改
-# 支持 provider: openai | anthropic | google | deepseek | qwen | qianfan | volcengine | hunyuan | tencent_hy | teleai | ctyun | minimax | mimo | glm | xai | grok | ollama | lmstudio | vllm | llamacpp | sglang | localai | custom
+# 支持 provider: openai | anthropic | google | deepseek | qwen | qianfan | volcengine | hunyuan | tencent_hy | teleai | ctyun | minimax | mimo | glm | xai | grok | openrouter | ollama | lmstudio | vllm | llamacpp | sglang | localai | custom
 # 支持 api_protocol: auto | openai_chat | anthropic_messages | openai_responses
 
-# 各 provider 的内置预设模型（model_name 留空时自动使用；可随时显式覆盖）:
-#   openai: gpt-6.2-astra (GPT-6.2 Astra) | anthropic: claude-opus-5-5 | google: gemini-3.8-flash
-#   deepseek: deepseek-flash | qwen: qwen3.8-max | hunyuan/tencent_hy: hy4-preview
-#   qianfan: qianfan-code-latest | volcengine: ark-code-latest | teleai/ctyun: GLM-5-Pro
-#   minimax: MiniMax-M3 | glm: glm-5.3-flash | mimo Token Plan / MiMo Claw: mimo-v2.6-pro
+# 用 deepsentry model presets 离线查看内置模型。以下为 2026-12-14 核对的默认 ID。
+#   openai: gpt-6.3-astra (GPT-6.3 Astra) | anthropic: claude-opus-5-5 | google: gemini-4-hydrogen
+#   deepseek: deepseek-flash | qwen: qwen4-max | hunyuan/tencent_hy: hy4
+#   qianfan: qianfan-code-latest | volcengine: ark-code-latest | teleai/ctyun: GLM-5.2
+#   minimax: MiniMax-M4 | glm: glm-5.4 | mimo Token Plan / MiMo Claw: mimo-v2.6-pro
 #   xai/grok: grok-4.7 | 本地服务: model_name 使用服务 /v1/models 返回的实际 ID
 
 provider: deepseek
 api_protocol: auto
-api_url: https://api.deepseek.com                  # 可只填 base，自动补 /chat/completions
+api_url: ""                                       # 留空使用对应服务商地址，自定义地址可只填 Base URL
 api_key: YOUR_API_KEY
-model_name: deepseek-flash                         # 官方 API ID（产品名 V4.1 Flash）：1M 上下文、原生多模态图片输入
+model_name: ""                                    # 留空用服务商默认值。本地、OpenRouter、custom 请填写真实 ID
 temperature: 0.0                                  # 0~2；安全运维/比赛建议保持 0，减少随机漂移
 
 # TUI 账户余额：启动时查询，每 60 秒后台刷新，本地模型自动跳过。
@@ -59,7 +59,8 @@ privacy:
 # 自定义地址若指向远端，待识别文本会发送到该地址，请按实际数据边界配置。
 
 # 可选模型链；未配置时继续使用上方单模型字段。只能有一个 primary，
-# fallback 按配置顺序尝试。每个 endpoint 的空字段继承上方配置。
+# fallback 按配置顺序尝试。同服务商可继承顶层地址、协议和型号。
+# 换服务商时使用该服务商预设。跨服务商或跨来源请独立填写 api_key。
 # models:
 #   - id: primary
 #     role: primary
@@ -81,7 +82,11 @@ privacy:
 #   failover_on: [rate_limit, timeout, server_error, connection, invalid_output]
 # authentication/quota_exhausted/invalid_request 默认不会自动降级；只有明确配置时才尝试其他模型。
 
-# 订阅套餐预设（三选一替换上方 provider/api_url/model_name）：
+# 订阅套餐预设，按需替换上方 provider/api_url/model_name。
+# 天翼云星辰 TokenHub
+# provider: teleai
+# api_url: https://ai.ctaigw.cn/coding/v1
+# model_name: GLM-5.2
 # 百度千帆 Coding Plan:
 # provider: qianfan
 # api_url: https://qianfan.baidubce.com/v2/coding
@@ -102,9 +107,7 @@ history_budget_tokens: 0            # 0=48K 工作历史；正数=自定义预�
 subagent_history_budget_tokens: 0   # 0=子 Agent 16K；正数=独立预算；-1=按模型容量
 native_tool_limit: 0                # 0=按需选择；compact=8, balanced=20, full=16；另有3个固定入口
 vision_mode: auto                   # auto|enabled|disabled；云端自动模式优先使用实时目录，本地模型可在向导中确认
-# auto 已精确识别：deepseek-flash、deepseek-v4-flash-vision-exp、glm-5.3-flash、
-# MiniMax-M3、mimo-v2.6-pro、gpt-6.2-astra / gpt-6.2-sol / gpt-6.1-terra / gpt-6-luna、grok-4.7、gpt-5.6、claude-opus-5-5、
-# claude-sonnet-5、claude-haiku-4-5、gemini-3.8-flash、qwen3.8-max。
+# /model presets <服务商> 可查看内置图片能力。/model list 读取当前账号目录。
 # 已知纯文本变体不会因同厂商而误开图片；代理/自定义模型无法识别时再显式设 enabled。
 # 例：Gemini 1M 可显式填 1048576。本地服务使用实际加载窗口而非模型卡理论上限；
 # 查询不到运行时窗口时按 32768 安全窗口运行，可显式填写实际 num_ctx/max_model_len。
@@ -150,6 +153,7 @@ subagent_max_steps: 15         # 自适应开启时为子 Agent 初始规划窗�
 execution_budget:
   enabled: true               # false 恢复原固定步数行为
   max_steps: 180              # 主 Agent 单次执行的硬上限
+  subagent_concurrency: 6    # 子 Agent 模型请求共享并发上限 1–12，目标和变更任务另有限制
   subagent_max_steps: 90      # 单个子 Agent 硬上限
   total_steps: 300            # 主 Agent 与所有子 Agent 共享模型调用预算
   extension_steps: 15         # 有新工具结果时自动续步

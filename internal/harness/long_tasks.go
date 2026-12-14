@@ -3,13 +3,13 @@ package harness
 import (
 	"ai-edr/internal/executor"
 	"ai-edr/internal/taskwait"
-	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func handleTaskWait(step *StepContext, action *AgentAction) *ActionResult {
@@ -56,25 +56,47 @@ func handleTaskWait(step *StepContext, action *AgentAction) *ActionResult {
 			return fail("expected_size must be a positive byte count")
 		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := contextFromStop(step.Stop)
 	defer cancel()
-	go func() {
-		select {
-		case <-step.Stop:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 	last := time.Time{}
+	phase := ""
 	r := taskwait.Wait(ctx, taskwait.Options{Mode: args["mode"], Path: args["path"], SHA256: args["sha256"], ExpectedSize: size, Timeout: timeout, Interval: interval, Stable: stable}, func(r taskwait.Result) {
-		if step.UI != nil && time.Since(last) >= 30*time.Second {
-			step.UI.Emit(UIEvent{Kind: EventInfo, Message: fmt.Sprintf("仍在等待：已等待 %.0f 秒，检查 %d 次；可中止", r.ElapsedSeconds, r.Checks)})
+		if step.UI != nil && !shouldStop(step.Stop) && (time.Since(last) >= 30*time.Second || (r.WaitingFor != phase && time.Since(last) >= 2*time.Second)) {
+			step.UI.Emit(UIEvent{Kind: EventInfo, Message: waitProgressMessage(r, timeout, stable, size)})
 			last = time.Now()
+			phase = r.WaitingFor
 		}
 	})
+	if shouldStop(step.Stop) || ctx.Err() != nil {
+		r.Ready, r.Reason = false, "cancelled"
+	}
 	raw, _ := json.Marshal(r)
 	return fail(string(raw) + "\n仅 ready=true 且达到所需验证强度时继续。file_exists 不证明下载完成；超时/取消不能当作成功。")
 }
+
+func waitProgressMessage(r taskwait.Result, timeout, stable time.Duration, expectedSize int64) string {
+	var state string
+	switch r.WaitingFor {
+	case "delay":
+		state = "等待计时结束"
+	case "download_marker":
+		state = "下载临时文件仍存在"
+	case "size":
+		state = fmt.Sprintf("文件大小 %d / %d 字节", r.Size, expectedSize)
+	case "stability":
+		state = fmt.Sprintf("文件已稳定 %.1f / %.0f 秒", r.StableSeconds, stable.Seconds())
+	case "checksum":
+		state = fmt.Sprintf("正在校验 SHA256，已读 %d / %d 字节", r.HashedBytes, r.Size)
+	case "file_changed":
+		state = "校验时文件发生变化，重新等待稳定"
+	default:
+		state = "等待文件出现"
+	}
+	return fmt.Sprintf("%s · 已等待 %.0f / %.0f 秒 · 可中止", state, r.ElapsedSeconds, timeout.Seconds())
+}
+
+var workContextFields = [...]string{"goal", "progress", "next_step", "waiting_for", "side_effects", "evidence"}
+
 func handleTaskContext(step *StepContext, action *AgentAction) *ActionResult {
 	result := &ActionResult{SkipApproval: true}
 	if step.State == nil {
@@ -83,20 +105,17 @@ func handleTaskContext(step *StepContext, action *AgentAction) *ActionResult {
 	}
 	switch action.ToolArgs["action"] {
 	case "update":
+		for _, key := range workContextFields {
+			if utf8.RuneCountInString(action.ToolArgs[key]) > 1500 {
+				result.Output = "每字段最多 1500 字符；请用证据文件路径代替完整日志"
+				return result
+			}
+		}
 		step.State.mu.Lock()
 		if step.State.WorkContext == nil {
 			step.State.WorkContext = map[string]string{}
 		}
-		for _, key := range []string{"goal", "progress", "next_step", "waiting_for", "side_effects", "evidence"} {
-			if v, ok := action.ToolArgs[key]; ok {
-				if len([]rune(v)) > 1500 {
-					step.State.mu.Unlock()
-					result.Output = "每字段最多 1500 字符；请用证据文件路径代替完整日志"
-					return result
-				}
-			}
-		}
-		for _, key := range []string{"goal", "progress", "next_step", "waiting_for", "side_effects", "evidence"} {
+		for _, key := range workContextFields {
 			if v, ok := action.ToolArgs[key]; ok {
 				step.State.WorkContext[key] = v
 			}
@@ -134,12 +153,11 @@ func (s *AgentState) workContextPrompt() string {
 	if len(s.WorkContext) == 0 {
 		return ""
 	}
-	view := make(map[string]string, len(s.WorkContext))
-	for key, value := range s.WorkContext {
-		if key == workflowContextKey {
-			continue
+	view := make(map[string]string, len(workContextFields))
+	for _, key := range workContextFields {
+		if value := trimWorkflowField(s.WorkContext[key], 1500); value != "" {
+			view[key] = value
 		}
-		view[key] = value
 	}
 	var b strings.Builder
 	if len(view) > 0 {
@@ -152,6 +170,7 @@ func (s *AgentState) workContextPrompt() string {
 }
 
 const workflowContextKey = "workflow"
+const invalidWorkflowMessage = "流程记录损坏，无法确定当前节点。请先核对已完成的操作和证据，勿自动重做。确认需要重开时使用 start_workflow 和 reset=true。"
 
 type sessionWorkflow struct {
 	Name   string         `json:"name"`
@@ -190,7 +209,12 @@ func (s *AgentState) startWorkflow(name, goal string, reset bool) string {
 		s.WorkContext = map[string]string{}
 	}
 	if !reset {
-		if current, ok := decodeWorkflow(s.WorkContext[workflowContextKey]); ok && current.Name == template.Name && current.Cursor < len(current.Nodes) {
+		raw := s.WorkContext[workflowContextKey]
+		current, ok := decodeWorkflow(raw)
+		if !ok && raw != "" {
+			return invalidWorkflowMessage
+		}
+		if ok && current.Name == template.Name && current.Cursor < len(current.Nodes) {
 			return "流程 " + current.Name + " 仍在进行。先完成当前节点，或显式 reset=true 后重开。\n" + formatWorkflow(s.WorkContext[workflowContextKey])
 		}
 	}
@@ -210,6 +234,9 @@ func (s *AgentState) completeWorkflowNode(evidence string) string {
 	defer s.mu.Unlock()
 	current, ok := decodeWorkflow(s.WorkContext[workflowContextKey])
 	if !ok {
+		if s.WorkContext[workflowContextKey] != "" {
+			return invalidWorkflowMessage
+		}
 		return "没有进行中的流程。可先 task_context action=start_workflow name=web_inspect。"
 	}
 	if current.Cursor >= len(current.Nodes) {
@@ -231,16 +258,36 @@ func (s *AgentState) completeWorkflowNode(evidence string) string {
 
 func decodeWorkflow(raw string) (sessionWorkflow, bool) {
 	var current sessionWorkflow
-	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &current) != nil || current.Name == "" || len(current.Nodes) == 0 {
+	if raw == "" || len(raw) > 64<<10 || json.Unmarshal([]byte(raw), &current) != nil {
 		return sessionWorkflow{}, false
 	}
-	return current, true
+	template, ok := workflowTemplate(current.Name)
+	if !ok || len(current.Nodes) != len(template.Nodes) || current.Cursor < 0 || current.Cursor > len(current.Nodes) {
+		return sessionWorkflow{}, false
+	}
+	// Restore only the progress and evidence. Node identities and instructions
+	// come from the current template, never arbitrary text in a checkpoint.
+	template.Cursor = current.Cursor
+	for i, node := range current.Nodes {
+		want := &template.Nodes[i]
+		if i < current.Cursor {
+			want.Status = "done"
+			want.Evidence = trimWorkflowField(node.Evidence, 500)
+		}
+		if node.ID != want.ID || node.Status != want.Status {
+			return sessionWorkflow{}, false
+		}
+	}
+	return template, true
 }
 
 func formatWorkflow(raw string) string {
+	if raw == "" {
+		return ""
+	}
 	current, ok := decodeWorkflow(raw)
 	if !ok {
-		return ""
+		return "\n" + invalidWorkflowMessage + "\n"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n【可恢复流程 %s】已完成的节点不要重做，只推进当前节点。", current.Name)
@@ -254,7 +301,7 @@ func formatWorkflow(raw string) string {
 		}
 		fmt.Fprintf(&b, "\n%d. [%s] %s %s", i+1, mark, node.ID, node.Title)
 		if node.Evidence != "" {
-			fmt.Fprintf(&b, " 证据: %s", node.Evidence)
+			fmt.Fprintf(&b, " 证据: %q", node.Evidence)
 		}
 	}
 	if current.Cursor < len(current.Nodes) {
@@ -268,11 +315,15 @@ func formatWorkflow(raw string) string {
 
 func trimWorkflowField(value string, maxRunes int) string {
 	value = strings.TrimSpace(value)
-	runes := []rune(value)
-	if maxRunes <= 0 || len(runes) <= maxRunes {
-		return value
+	if maxRunes > 0 {
+		for i := range value {
+			if maxRunes == 0 {
+				return value[:i]
+			}
+			maxRunes--
+		}
 	}
-	return string(runes[:maxRunes])
+	return value
 }
 
 const longTaskPrompt = `

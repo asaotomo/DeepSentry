@@ -89,7 +89,7 @@ func wizardRemoteProtocols() []wizardOption {
 }
 
 func wizardDefaultProvider(saved string) string {
-	saved = strings.TrimSpace(saved)
+	saved = config.CanonicalProviderID(saved)
 	if preset, ok := config.FindProvider(saved); ok {
 		return wizardProviderLabel(string(preset.ID))
 	}

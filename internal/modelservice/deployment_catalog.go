@@ -6,10 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 )
+
+// A deployment's version also applies to its model list. Never copy arbitrary
+// chat parameters (credentials, signatures, etc.) to a second endpoint.
+var catalogVersionQuery = regexp.MustCompile(`^api-version=([0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?|v?[0-9]{1,4}(\.[0-9]{1,4})?|preview)$`)
 
 func isOpenRouterHost(host string) bool {
 	switch strings.ToLower(host) {
@@ -22,7 +27,8 @@ func isOpenRouterHost(host string) bool {
 
 func deploymentCatalogAddress(provider, protocol, raw string) (string, string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.Fragment != "" || u.RawPath != "" ||
+		(u.RawQuery != "" && !catalogVersionQuery.MatchString(u.RawQuery)) {
 		return "", "", errors.New("模型地址无法用于目录查询")
 	}
 	path := strings.TrimRight(u.Path, "/")

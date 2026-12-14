@@ -16,7 +16,7 @@ func (call *ToolCall) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	for _, name := range []string{"id", "type", "function", "index"} {
+	for _, name := range []string{"id", "type", "function", "index", "_gemini"} {
 		delete(fields, name)
 	}
 	*call = ToolCall(decoded)
@@ -38,7 +38,7 @@ func (call ToolCall) MarshalJSON() ([]byte, error) {
 	}
 	for name, value := range call.Extra {
 		switch name {
-		case "id", "type", "function", "index":
+		case "id", "type", "function", "index", "_gemini":
 			continue
 		}
 		fields[name] = value

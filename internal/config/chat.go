@@ -1,5 +1,7 @@
 package config
 
+const MaxChatConcurrentJobs = 5
+
 // ChatConfig is used only by the explicit --chat service.
 type ChatConfig struct {
 	ProgressIntervalSec int           `mapstructure:"progress_interval_sec"`

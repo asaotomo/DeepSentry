@@ -1,12 +1,24 @@
 # DeepSentry 2.0.7 验证说明
 
-发布日期：2026-12-01。构建环境：macOS arm64、Go 1.26.11。默认入口为全屏 TUI，运行时为仓库内的 Go Runtime v3；MCP 使用官方 Go SDK 1.8.0。
+首次发布日期：2026-12-01。构建环境：macOS arm64、Go 1.26.11。默认入口为全屏 TUI，运行时为仓库内的 Go Runtime v3；MCP 使用官方 Go SDK 1.8.0。
+
+## Build•2026-12-14-Ultimate
+
+本次在 macOS arm64 和 Go 1.27.5 下验证。覆盖 Go 竞态测试、静态检查、回环模拟模型服务、终端模型切换及保存、macOS 双架构独立启动和七个平台的包校验。模型接口测试使用临时配置，未逐一验证各厂商付费账号。桌面状态检查提示本机缺少屏幕录制权限，未执行真实桌面点击。下文保留此前各次构建的测试记录。
+
+## 2026-12-11 聊天启动修订
+
+修订版沿用 2.0.7，构建日期为 2026-12-11，使用 Go 1.27.5。首次配置保存后会登记实际文件路径，修复同一进程内立即执行 `/connect` 时将当前文件夹传给 `--chat -c`，导致 `Unsupported Config Type ""` 和启动超时的问题。保存失败不修改原配置路径；空路径、目录和不存在的配置文件会在创建子进程前被拒绝。子进程提前退出时显示本次启动的实际错误和配置的日志路径。
+
+修订构建同时将 x/net 更新至 v0.64.0、pkg/sftp 更新至 v1.13.13，SSH 兼容补丁重基于 x/crypto v0.60.0，以处理本次发行门禁发现的新增漏洞；保留显式旧算法配置及原有主机密钥验证方式。
+
+已在 macOS arm64 用真实主程序复验首次配置保存、聊天子进程启动、鉴权状态查询与关闭，测试目录包含中文和空格。相同源码用于全部七个平台发行构建；Windows、Linux 的交叉编译结果不代表已完成实机或真实聊天账号验收。下文真实模型案例为 12 月 1 日发布时的验证记录。
 
 ## 发布检查范围
 
 - 全量 Go 测试、随机顺序执行与竞态检测；`go vet`、Staticcheck、Gosec 高严重度检查和模块完整性校验。
 - macOS amd64/arm64、Linux amd64/arm64/386、Windows amd64/386 共七个平台编译。
-- 原生入口的版本和内容一致性；macOS helper 的双架构及签名完整性。
+- 原生入口的版本和内容一致性。2026-12-13 起，分别校验两个 macOS 主程序的架构与签名，并在空目录中用本机架构的单个文件运行 `--computer-status`。确认内部子进程拒绝直接调用，发布包不含独立桌面辅助程序。
 - ZIP 文件集合、CRC、UTF-8 文件名、逐文件 SHA-256 和压缩包独立校验值。
 - 公开源码与发布文件范围检查：不包含个人配置、真实凭据、内部对话、思考过程、桌面截图、运行轨迹和原始测试证据。
 
@@ -52,8 +64,8 @@ test -z "$(gofmt -l cmd internal)"
 go vet ./...
 go test -count=1 -shuffle=on ./...
 go test -race -count=1 ./...
-go run honnef.co/go/tools/cmd/staticcheck@v0.7.0 ./...
-go run github.com/securego/gosec/v2/cmd/gosec@v2.28.0 -severity high ./...
+go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -severity high ./cmd/... ./internal/...
 bash build.sh
 bash scripts/verify-vulnerabilities.sh ./build/deepsentry
 (cd build && shasum -c SHA256SUMS)

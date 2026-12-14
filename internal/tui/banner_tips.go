@@ -24,6 +24,7 @@ var bannerTips = []string{
 	"Console 登录账号和密码通过本机私有输入框提交；密码隐藏输入",
 	"初始化向导 Ctrl+B 返回上一步，Ctrl+C 退出；最终保存才应用设置",
 	"/model list 查询当前主模型服务商的实时型号目录",
+	"/model presets 查看内置候选，/model use <ID> 核对并保存型号",
 	"/settings 把主模型换成目录里的型号；保存后按提示重新启动",
 	"/thinking on|off|low|high|max 调整思考；/thinking budget 96k 调整输出预算",
 	"/search on|off 控制 DeepSeek 联网搜索；实际检索仍按任务需要调用",

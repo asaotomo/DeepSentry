@@ -170,11 +170,17 @@ func RunOnTarget(target config.TargetConfig, command string) (string, error) {
 }
 
 func RunOnTargetWithStop(target config.TargetConfig, command string, stop <-chan struct{}) (string, error) {
+	if isStopped(stop) {
+		return "", errCommandStopped
+	}
 	exe, err := NewEphemeralExecutor(target)
 	if err != nil {
 		return "", err
 	}
 	defer exe.Close()
+	if isStopped(stop) {
+		return "", errCommandStopped
+	}
 	if stoppable, ok := exe.(StoppableStreamingExecutor); ok {
 		return stoppable.RunWithStreamingAndStop(command, nil, stop)
 	}

@@ -67,6 +67,7 @@ type ModelPreset struct {
 	MaxInputTokens      int
 	MaxOutputTokens     int
 	SupportsVision      bool
+	Alternative         bool // offer alongside the provider default when offline
 }
 
 // AllProviders contains convenience API/model presets. They are compatibility
@@ -75,7 +76,7 @@ type ModelPreset struct {
 var AllProviders = []ProviderPreset{
 	{
 		ID: ProviderOpenAI, DisplayName: "OpenAI",
-		APIURL: "https://api.openai.com/v1", Model: "gpt-6.2-astra",
+		APIURL: "https://api.openai.com/v1", Model: "gpt-6.3-astra",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIResponses, NativeTools: false,
 	},
 	{
@@ -85,7 +86,7 @@ var AllProviders = []ProviderPreset{
 	},
 	{
 		ID: ProviderGoogle, DisplayName: "Google Gemini",
-		APIURL: "https://generativelanguage.googleapis.com/v1beta/openai", Model: "gemini-3.8-flash",
+		APIURL: "https://generativelanguage.googleapis.com/v1beta/openai", Model: "gemini-4-hydrogen",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: true,
 	},
 	{
@@ -95,7 +96,7 @@ var AllProviders = []ProviderPreset{
 	},
 	{
 		ID: ProviderQwen, DisplayName: "Alibaba Qwen / DashScope",
-		APIURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", Model: "qwen3.8-max",
+		APIURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", Model: "qwen4-max",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: true,
 	},
 	{
@@ -110,7 +111,7 @@ var AllProviders = []ProviderPreset{
 	},
 	{
 		ID: ProviderMiniMax, DisplayName: "MiniMax",
-		APIURL: "https://api.minimax.cn/v1", Model: "MiniMax-M3",
+		APIURL: "https://api.minimax.cn/v1", Model: "MiniMax-M4",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: true,
 	},
 	{
@@ -120,37 +121,37 @@ var AllProviders = []ProviderPreset{
 	},
 	{
 		ID: ProviderGLM, DisplayName: "智谱 GLM",
-		APIURL: "https://open.bigmodel.cn/api/paas/v4", Model: "glm-5.3-flash",
+		APIURL: "https://open.bigmodel.cn/api/paas/v4", Model: "glm-5.4",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: true,
 	},
 	{
 		ID: ProviderHunyuan, DisplayName: "腾讯混元 Hunyuan / TokenHub",
-		APIURL: "https://tokenhub.tencentmaas.com/v1", Model: "hy4-preview",
+		APIURL: "https://tokenhub.tencentmaas.com/v1", Model: "hy4",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: true,
 	},
 	{
 		ID: ProviderTencentHY, DisplayName: "Tencent HY (alias)",
-		APIURL: "https://tokenhub.tencentmaas.com/v1", Model: "hy4-preview",
+		APIURL: "https://tokenhub.tencentmaas.com/v1", Model: "hy4",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: true,
 	},
 	{
-		ID: ProviderTeleAI, DisplayName: "中国电信星辰 / TeleAI",
-		APIURL: "https://wishub-x6.ctyun.cn/coding/v1", Model: "GLM-5-Pro",
+		ID: ProviderTeleAI, DisplayName: "中国电信星辰 TokenHub",
+		APIURL: "https://ai.ctaigw.cn/coding/v1", Model: "GLM-5.2",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: true,
 	},
 	{
 		ID: ProviderCTYun, DisplayName: "天翼云息壤 TokenHub (alias)",
-		APIURL: "https://wishub-x6.ctyun.cn/coding/v1", Model: "GLM-5-Pro",
+		APIURL: "https://ai.ctaigw.cn/coding/v1", Model: "GLM-5.2",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: true,
 	},
 	{
 		ID: ProviderOllama, DisplayName: "Ollama (本地)",
-		APIURL: "http://localhost:11434/v1", Model: "llama3.3",
+		APIURL:    "http://localhost:11434/v1",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: false,
 	},
 	{
 		ID: ProviderLMStudio, DisplayName: "LM Studio (本地)",
-		APIURL: "http://localhost:1234/v1", Model: "local-model",
+		APIURL:    "http://localhost:1234/v1",
 		AuthStyle: "bearer", Protocol: ProtocolOpenAIChat, NativeTools: false,
 	},
 	{
@@ -190,45 +191,53 @@ var AllProviders = []ProviderPreset{
 	},
 }
 
-// AllModelPresets tracks the current documented IDs used by the built-in
-// Chinese providers. Historical IDs that are still served remain available so
-// existing configs get correct routing without becoming the new default.
+// AllModelPresets includes historical IDs for saved configurations. Only the
+// provider default and entries marked Alternative appear in offline suggestions.
+// Source links and the verification date are in README.md.
 var AllModelPresets = []ModelPreset{
-	{Provider: ProviderDeepSeek, ID: "deepseek-flash", ContextWindowTokens: 1_048_576, SupportsVision: true},
+	{Provider: ProviderDeepSeek, ID: "deepseek-flash", ContextWindowTokens: 1_048_576, MaxOutputTokens: 393_216, SupportsVision: true},
 	{Provider: ProviderDeepSeek, ID: "deepseek-v4.1-flash", ContextWindowTokens: 1_048_576, SupportsVision: true},
 	{Provider: ProviderDeepSeek, ID: "deepseek-v4.1-flash-expires-on-0910", ContextWindowTokens: 1_048_576, SupportsVision: true},
 	{Provider: ProviderDeepSeek, ID: "deepseek-v4-flash-vision-exp", ContextWindowTokens: 1_048_576, SupportsVision: true},
 	{Provider: ProviderDeepSeek, ID: "deepseek-v4-flash", ContextWindowTokens: 1_048_576, SupportsVision: true},
-	{Provider: ProviderDeepSeek, ID: "deepseek-v4-pro", ContextWindowTokens: 1_048_576},
-	{Provider: ProviderGLM, ID: "glm-5.3-flash", ContextWindowTokens: 1_000_000, SupportsVision: true},
+	{Provider: ProviderDeepSeek, ID: "deepseek-v4-pro", ContextWindowTokens: 1_048_576, MaxOutputTokens: 393_216, Alternative: true},
+	{Provider: ProviderGLM, ID: "glm-5.4", ContextWindowTokens: 1_000_000, MaxOutputTokens: 128_000, SupportsVision: true},
+	{Provider: ProviderGLM, ID: "glm-5.3-flashx", ContextWindowTokens: 1_000_000, MaxOutputTokens: 128_000, SupportsVision: true, Alternative: true},
+	{Provider: ProviderGLM, ID: "glm-5.3-flash", ContextWindowTokens: 1_000_000, MaxOutputTokens: 128_000, SupportsVision: true, Alternative: true},
 	{Provider: ProviderGLM, ID: "glm-5.3", ContextWindowTokens: 1_000_000},
-	{Provider: ProviderMiniMax, ID: "MiniMax-M3", ContextWindowTokens: 1_000_000, SupportsVision: true},
+	{Provider: ProviderMiniMax, ID: "MiniMax-M4", ContextWindowTokens: 1_000_000, SupportsVision: true},
+	{Provider: ProviderMiniMax, ID: "MiniMax-M3.1-Flash", ContextWindowTokens: 1_000_000, SupportsVision: true, Alternative: true},
+	{Provider: ProviderMiniMax, ID: "MiniMax-M3", ContextWindowTokens: 1_000_000, SupportsVision: true, Alternative: true},
 	{Provider: ProviderMiniMax, ID: "MiniMax-M2.7", ContextWindowTokens: 204_800},
 	{Provider: ProviderMiniMax, ID: "MiniMax-M2.7-highspeed", ContextWindowTokens: 204_800},
 	{Provider: ProviderMiniMax, ID: "MiniMax-M2.5", ContextWindowTokens: 204_800},
 	{Provider: ProviderMiniMax, ID: "MiniMax-M2.5-highspeed", ContextWindowTokens: 204_800},
 	{Provider: ProviderMimo, ID: "mimo-v2.6-pro", ContextWindowTokens: 1_000_000, SupportsVision: true},
-	{Provider: ProviderMimo, ID: "mimo-v2.6-flash", ContextWindowTokens: 1_000_000, SupportsVision: true},
-	{Provider: ProviderMimo, ID: "mimo-v2.6-pro-ultraspeed", ContextWindowTokens: 1_000_000, SupportsVision: true},
+	{Provider: ProviderMimo, ID: "mimo-v2.6-flash", ContextWindowTokens: 1_000_000, SupportsVision: true, Alternative: true},
+	{Provider: ProviderMimo, ID: "mimo-v2.6-pro-ultraspeed", ContextWindowTokens: 1_000_000, SupportsVision: true, Alternative: true},
 	{Provider: ProviderMimo, ID: "mimo-v2.5", ContextWindowTokens: 1_000_000, SupportsVision: true},
 	{Provider: ProviderMimo, ID: "mimo-v2.5-pro", ContextWindowTokens: 1_000_000},
 	{Provider: ProviderMimo, ID: "mimo-v2.5-pro-ultraspeed", ContextWindowTokens: 1_000_000},
+	{Provider: ProviderOpenAI, ID: "gpt-6.3-astra", ContextWindowTokens: 1_050_000, MaxInputTokens: 922_000, MaxOutputTokens: 128_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-6.2-astra", ContextWindowTokens: 1_050_000, MaxInputTokens: 922_000, MaxOutputTokens: 128_000, SupportsVision: true},
-	{Provider: ProviderOpenAI, ID: "gpt-6.2-sol", ContextWindowTokens: 1_050_000, MaxInputTokens: 922_000, MaxOutputTokens: 128_000, SupportsVision: true},
-	{Provider: ProviderOpenAI, ID: "gpt-6.1-terra", ContextWindowTokens: 1_050_000, MaxOutputTokens: 128_000, SupportsVision: true},
+	{Provider: ProviderOpenAI, ID: "gpt-6.2-sol", ContextWindowTokens: 1_050_000, MaxInputTokens: 922_000, MaxOutputTokens: 128_000, SupportsVision: true, Alternative: true},
+	{Provider: ProviderOpenAI, ID: "gpt-6.1-terra", ContextWindowTokens: 1_050_000, MaxOutputTokens: 128_000, SupportsVision: true, Alternative: true},
 	{Provider: ProviderOpenAI, ID: "gpt-6-astra", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-6", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "chatgpt-6", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "chatgpt6", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-6-sol", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-6-terra", ContextWindowTokens: 1_050_000, SupportsVision: true},
-	{Provider: ProviderOpenAI, ID: "gpt-6-luna", ContextWindowTokens: 1_050_000, MaxOutputTokens: 128_000, SupportsVision: true},
+	{Provider: ProviderOpenAI, ID: "gpt-6-luna", ContextWindowTokens: 1_050_000, MaxOutputTokens: 128_000, SupportsVision: true, Alternative: true},
 	{Provider: ProviderOpenAI, ID: "gpt-5.6", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-5.6-sol", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-5.6-terra", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-5.6-luna", ContextWindowTokens: 1_050_000, SupportsVision: true},
 	{Provider: ProviderOpenAI, ID: "gpt-5.5", ContextWindowTokens: 400_000, SupportsVision: true},
-	{Provider: ProviderAnthropic, ID: "claude-opus-5-5", ContextWindowTokens: 1_000_000, SupportsVision: true},
+	{Provider: ProviderAnthropic, ID: "claude-fable-5-2", ContextWindowTokens: 1_000_000, MaxOutputTokens: 128_000, SupportsVision: true, Alternative: true},
+	{Provider: ProviderAnthropic, ID: "claude-sonnet-5-5", ContextWindowTokens: 1_000_000, MaxOutputTokens: 128_000, SupportsVision: true, Alternative: true},
+	{Provider: ProviderAnthropic, ID: "claude-haiku-5-5", ContextWindowTokens: 1_000_000, MaxOutputTokens: 128_000, SupportsVision: true, Alternative: true},
+	{Provider: ProviderAnthropic, ID: "claude-opus-5-5", ContextWindowTokens: 1_000_000, MaxOutputTokens: 128_000, SupportsVision: true},
 	{Provider: ProviderAnthropic, ID: "claude-opus-5", ContextWindowTokens: 1_000_000, SupportsVision: true},
 	{Provider: ProviderAnthropic, ID: "claude-sonnet-5", ContextWindowTokens: 1_000_000, SupportsVision: true},
 	{Provider: ProviderAnthropic, ID: "claude-fable-5-1", ContextWindowTokens: 1_000_000, SupportsVision: true},
@@ -236,14 +245,20 @@ var AllModelPresets = []ModelPreset{
 	{Provider: ProviderAnthropic, ID: "claude-haiku-4-5", ContextWindowTokens: 200_000, SupportsVision: true},
 	{Provider: ProviderAnthropic, ID: "claude-haiku-4-5-20251001", ContextWindowTokens: 200_000, SupportsVision: true},
 	{Provider: ProviderAnthropic, ID: "claude-opus-4-8", ContextWindowTokens: 1_000_000, SupportsVision: true},
+	{Provider: ProviderGoogle, ID: "gemini-4-hydrogen", ContextWindowTokens: 1_048_576, MaxOutputTokens: 65_536, SupportsVision: true},
+	{Provider: ProviderGoogle, ID: "gemini-4-neon", ContextWindowTokens: 1_048_576, MaxOutputTokens: 65_536, SupportsVision: true, Alternative: true},
+	{Provider: ProviderGoogle, ID: "gemini-4-carbon", ContextWindowTokens: 1_048_576, MaxOutputTokens: 65_536, SupportsVision: true, Alternative: true},
 	{Provider: ProviderGoogle, ID: "gemini-3.8-flash", ContextWindowTokens: 1_048_576, SupportsVision: true},
 	{Provider: ProviderGoogle, ID: "gemini-3.7-flash", ContextWindowTokens: 1_048_576, SupportsVision: true},
 	{Provider: ProviderGoogle, ID: "gemini-3.6-flash", ContextWindowTokens: 1_048_576, SupportsVision: true},
 	{Provider: ProviderGoogle, ID: "gemini-3.5-flash", ContextWindowTokens: 1_048_576, SupportsVision: true},
 	{Provider: ProviderGoogle, ID: "gemini-3.5-flash-lite", ContextWindowTokens: 1_048_576, SupportsVision: true},
+	{Provider: ProviderQwen, ID: "qwen4-max", ContextWindowTokens: 1_000_000, MaxOutputTokens: 131_072, SupportsVision: true},
 	{Provider: ProviderQwen, ID: "qwen3.8-max", ContextWindowTokens: 1_000_000, SupportsVision: true},
-	{Provider: ProviderQwen, ID: "qwen3.8-flash", ContextWindowTokens: 1_000_000, SupportsVision: true},
-	{Provider: ProviderQwen, ID: "qwen3.7-plus", ContextWindowTokens: 1_000_000, SupportsVision: true},
+	{Provider: ProviderQwen, ID: "qwen3.8-flash", ContextWindowTokens: 1_000_000, SupportsVision: true, Alternative: true},
+	{Provider: ProviderQwen, ID: "qwen3.7-plus", ContextWindowTokens: 1_000_000, SupportsVision: true, Alternative: true},
+	{Provider: ProviderHunyuan, ID: "hy4", ContextWindowTokens: 1_000_000, MaxInputTokens: 960_000, MaxOutputTokens: 64_000, SupportsVision: true},
+	{Provider: ProviderHunyuan, ID: "hy4-flash", ContextWindowTokens: 1_000_000, MaxInputTokens: 960_000, MaxOutputTokens: 64_000, SupportsVision: true, Alternative: true},
 	{Provider: ProviderHunyuan, ID: "hy4-preview", ContextWindowTokens: 1_000_000},
 	{Provider: ProviderHunyuan, ID: "hy3", ContextWindowTokens: 256_000},
 	{Provider: ProviderXAI, ID: "grok-4.7", ContextWindowTokens: 500_000, SupportsVision: true},
@@ -257,13 +272,13 @@ var AllModelPresets = []ModelPreset{
 // expose an official model under provider=custom, so a unique exact ID remains
 // useful even when the configured provider is a proxy rather than the vendor.
 func FindModelPreset(provider, model string) (ModelPreset, bool) {
-	provider = canonicalProviderID(provider)
+	provider = CanonicalProviderID(provider)
 	model = strings.ToLower(strings.TrimSpace(model))
 	if model == "" {
 		return ModelPreset{}, false
 	}
 	for _, preset := range AllModelPresets {
-		if strings.ToLower(preset.ID) != model {
+		if !strings.EqualFold(preset.ID, model) {
 			continue
 		}
 		if provider == "" || provider == string(ProviderCustom) || provider == string(preset.Provider) {
@@ -273,7 +288,8 @@ func FindModelPreset(provider, model string) (ModelPreset, bool) {
 	return ModelPreset{}, false
 }
 
-func canonicalProviderID(provider string) string {
+// CanonicalProviderID groups provider aliases without rewriting saved configuration.
+func CanonicalProviderID(provider string) string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case string(ProviderTencentHY):
 		return string(ProviderHunyuan)
@@ -321,26 +337,7 @@ func ApplyProviderDefaults(cfg *Config) {
 		return
 	}
 	p := strings.ToLower(strings.TrimSpace(cfg.Provider))
-	if p == "" || p == string(ProviderCustom) {
-		if strings.TrimSpace(cfg.APIProtocol) == "" || strings.EqualFold(cfg.APIProtocol, ProtocolAuto) {
-			if strings.Contains(cfg.ApiURL, "anthropic.com") {
-				cfg.APIProtocol = ProtocolAnthropicMessages
-			} else if strings.Contains(cfg.ApiURL, "/responses") {
-				cfg.APIProtocol = ProtocolOpenAIResponses
-			} else {
-				cfg.APIProtocol = ProtocolOpenAIChat
-			}
-		}
-		cfg.ModelName = CanonicalModelID(cfg.ModelName)
-		cfg.ApiURL = NormalizeAPIURL(cfg.ApiURL, cfg.APIProtocol)
-		return
-	}
-	preset, ok := FindProvider(p)
-	if !ok {
-		cfg.ModelName = CanonicalModelID(cfg.ModelName)
-		cfg.ApiURL = NormalizeAPIURL(cfg.ApiURL, cfg.APIProtocol)
-		return
-	}
+	preset, known := FindProvider(p)
 	if strings.TrimSpace(cfg.ApiURL) == "" {
 		cfg.ApiURL = preset.APIURL
 	}
@@ -356,75 +353,69 @@ func ApplyProviderDefaults(cfg *Config) {
 	if strings.TrimSpace(cfg.ModelName) == "" {
 		cfg.ModelName = preset.Model
 	}
-	if strings.TrimSpace(cfg.APIProtocol) == "" || strings.EqualFold(cfg.APIProtocol, ProtocolAuto) {
-		cfg.APIProtocol = preset.Protocol
+	if protocol := strings.TrimSpace(cfg.APIProtocol); protocol == "" || strings.EqualFold(protocol, ProtocolAuto) {
+		if known {
+			cfg.APIProtocol = preset.Protocol
+		} else {
+			cfg.APIProtocol = cfg.EffectiveAPIProtocol()
+		}
 	}
-	cfg.ModelName = CanonicalModelID(cfg.ModelName)
+	cfg.ModelName = strings.TrimSpace(cfg.ModelName)
+	if u, err := url.Parse(cfg.ApiURL); err == nil && strings.EqualFold(u.Hostname(), "api.deepseek.com") {
+		cfg.ModelName = CanonicalModelID(cfg.ModelName)
+	}
 	cfg.ApiURL = NormalizeAPIURL(cfg.ApiURL, cfg.APIProtocol)
 }
 
-// NormalizeChatURL 将 base URL 规范为 chat/completions 端点
+// NormalizeChatURL retains an existing endpoint and defaults to Chat Completions.
 func NormalizeChatURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return raw
+	return NormalizeAPIURL(raw, ProtocolAuto)
+}
+
+// apiEndpoint separates the escaped gateway prefix from the final route.
+// A URL in a query parameter, a fragment or userinfo cannot select a protocol.
+func apiEndpoint(u *url.URL, provider string) (string, string) {
+	var path, host string
+	if u != nil {
+		path = strings.TrimRight(u.EscapedPath(), "/")
+		host = strings.ToLower(u.Hostname())
 	}
-	raw = strings.TrimRight(raw, "/")
-	if strings.HasSuffix(raw, "/chat/completions") {
-		return raw
+	switch {
+	case strings.HasSuffix(path, "/chat/completions"):
+		return strings.TrimSuffix(path, "/chat/completions"), ProtocolOpenAIChat
+	case strings.HasSuffix(path, "/responses"):
+		return strings.TrimSuffix(path, "/responses"), ProtocolOpenAIResponses
+	case strings.HasSuffix(path, "/messages"):
+		return strings.TrimSuffix(path, "/messages"), ProtocolAnthropicMessages
+	case strings.EqualFold(strings.TrimSpace(provider), string(ProviderAnthropic)), host == "anthropic.com", strings.HasSuffix(host, ".anthropic.com"):
+		return path, ProtocolAnthropicMessages
+	default:
+		return path, ProtocolOpenAIChat
 	}
-	if strings.HasSuffix(raw, "/responses") {
-		return raw
-	}
-	// Anthropic 使用 /v1/messages
-	if strings.Contains(raw, "anthropic.com") {
-		if strings.HasSuffix(raw, "/v1") {
-			return raw + "/messages"
-		}
-		return raw
-	}
-	if strings.HasSuffix(raw, "/v1") {
-		return raw + "/chat/completions"
-	}
-	if strings.HasSuffix(raw, "/v4") {
-		// 智谱 v4
-		return raw + "/chat/completions"
-	}
-	if !strings.Contains(raw, "chat/completions") && !strings.Contains(raw, "/messages") && !strings.Contains(raw, "/responses") {
-		return raw + "/chat/completions"
-	}
-	return raw
 }
 
 // IsAnthropic 是否 Anthropic API
 func (c *Config) IsAnthropic() bool {
-	if strings.EqualFold(c.APIProtocol, ProtocolAnthropicMessages) {
-		return true
-	}
-	p := strings.ToLower(c.Provider)
-	return p == string(ProviderAnthropic) || strings.Contains(c.ApiURL, "anthropic.com")
+	return c.EffectiveAPIProtocol() == ProtocolAnthropicMessages
 }
 
 // IsOpenAICompatible 是否 OpenAI 兼容 Chat Completions
 func (c *Config) IsOpenAICompatible() bool {
-	return !c.IsAnthropic() && !strings.EqualFold(c.APIProtocol, ProtocolOpenAIResponses)
+	return c.EffectiveAPIProtocol() == ProtocolOpenAIChat
 }
 
 func (c *Config) IsOpenAIResponses() bool {
-	return strings.EqualFold(c.APIProtocol, ProtocolOpenAIResponses) || strings.Contains(c.ApiURL, "/responses")
+	return c.EffectiveAPIProtocol() == ProtocolOpenAIResponses
 }
 
 func (c *Config) EffectiveAPIProtocol() string {
-	if strings.TrimSpace(c.APIProtocol) == "" {
-		if c.IsAnthropic() {
-			return ProtocolAnthropicMessages
-		}
-		if c.IsOpenAIResponses() {
-			return ProtocolOpenAIResponses
-		}
-		return ProtocolOpenAIChat
+	protocol := strings.ToLower(strings.TrimSpace(c.APIProtocol))
+	if protocol != "" && protocol != ProtocolAuto {
+		return protocol
 	}
-	return strings.ToLower(strings.TrimSpace(c.APIProtocol))
+	u, _ := url.Parse(strings.TrimSpace(c.ApiURL))
+	_, protocol = apiEndpoint(u, c.Provider)
+	return protocol
 }
 
 const (
@@ -468,46 +459,52 @@ func (c *Config) EffectiveSSHMaxOutputBytes() int {
 // NormalizeAPIURL selects the request endpoint without duplicating API versions.
 // Explicit protocol wins; custom gateway prefixes are preserved.
 func NormalizeAPIURL(raw, protocol string) string {
-	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
-	if raw == "" {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
 		return raw
 	}
-	suffix := ""
-	switch strings.ToLower(strings.TrimSpace(protocol)) {
-	case ProtocolOpenAIResponses:
-		suffix = "/responses"
-	case ProtocolAnthropicMessages:
-		suffix = "/messages"
-	default:
-		return NormalizeChatURL(raw)
+	path, inferred := apiEndpoint(u, "")
+	protocol = strings.ToLower(strings.TrimSpace(protocol))
+	if protocol == "" || protocol == ProtocolAuto {
+		protocol = inferred
 	}
-	for _, old := range []string{"/chat/completions", "/responses", "/messages"} {
-		if strings.HasSuffix(raw, old) {
-			raw = strings.TrimSuffix(raw, old)
-			break
-		}
-	}
-	if strings.EqualFold(protocol, ProtocolAnthropicMessages) {
-		if u, err := url.Parse(raw); err == nil && strings.EqualFold(u.Hostname(), "api.deepseek.com") {
-			path := strings.TrimRight(u.Path, "/")
+	if strings.EqualFold(u.Hostname(), "api.deepseek.com") {
+		if protocol == ProtocolAnthropicMessages {
 			switch {
-			case strings.HasSuffix(path, "/anthropic/v1"):
-				return raw + suffix
-			case strings.HasSuffix(path, "/anthropic"):
-				return raw + "/v1" + suffix
 			case path == "" || path == "/v1":
-				return "https://api.deepseek.com/anthropic/v1" + suffix
-			default:
-				return raw + "/anthropic/v1" + suffix
+				path = "/anthropic/v1"
+			case strings.HasSuffix(path, "/anthropic"):
+				path += "/v1"
+			case !strings.HasSuffix(path, "/anthropic/v1"):
+				path += "/anthropic/v1"
 			}
+		} else if path == "/anthropic" || path == "/anthropic/v1" {
+			path = ""
 		}
 	}
-	return raw + suffix
+	switch protocol {
+	case ProtocolOpenAIChat:
+		path += "/chat/completions"
+	case ProtocolOpenAIResponses:
+		path += "/responses"
+	case ProtocolAnthropicMessages:
+		if path == "" && strings.EqualFold(u.Hostname(), "api.anthropic.com") {
+			path = "/v1"
+		}
+		path += "/messages"
+	default:
+		return raw
+	}
+	// The escaped path came from net/url and the suffixes are ASCII literals.
+	u.RawPath = path
+	u.Path, _ = url.PathUnescape(path)
+	return u.String()
 }
 
 // IsLocalProvider reports whether a provider serves user-installed model IDs.
 func IsLocalProvider(provider string) bool {
-	switch canonicalProviderID(provider) {
+	switch CanonicalProviderID(provider) {
 	case string(ProviderOllama), string(ProviderLMStudio), string(ProviderVLLM),
 		string(ProviderLlamaCPP), string(ProviderSGLang), string(ProviderLocalAI):
 		return true
@@ -519,30 +516,15 @@ func IsLocalProvider(provider string) bool {
 // ProviderModelSuggestions contains currently selectable model IDs. Historical
 // capability entries are intentionally not offered as new configuration choices.
 func ProviderModelSuggestions(provider string) []string {
-	p, ok := FindProvider(canonicalProviderID(provider))
-	if !ok {
+	p, ok := FindProvider(CanonicalProviderID(provider))
+	if !ok || p.Model == "" || IsLocalProvider(provider) {
 		return nil
 	}
 	ids := []string{p.Model}
-	switch p.ID {
-	case ProviderOpenAI:
-		ids = append(ids, "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna")
-	case ProviderAnthropic:
-		ids = append(ids, "claude-fable-5-1", "claude-sonnet-5", "claude-haiku-4-5-20251001")
-	case ProviderGoogle:
-		ids = append(ids, "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
-	case ProviderDeepSeek:
-		ids = append(ids, "deepseek-v4-pro")
-	case ProviderQwen:
-		ids = append(ids, "qwen3.8-flash", "qwen3.7-plus")
-	case ProviderMiniMax:
-		ids = append(ids, "MiniMax-M2.7", "MiniMax-M2.7-highspeed")
-	case ProviderMimo:
-		ids = append(ids, "mimo-v2.6-flash", "mimo-v2.6-pro-ultraspeed")
-	case ProviderGLM:
-		ids = append(ids, "glm-5.3")
-	case ProviderOllama, ProviderLMStudio, ProviderVLLM, ProviderLlamaCPP, ProviderSGLang, ProviderLocalAI:
-		return nil // installed model IDs are user-specific
+	for _, model := range AllModelPresets {
+		if model.Provider == p.ID && model.Alternative {
+			ids = append(ids, model.ID)
+		}
 	}
 	return ids
 }

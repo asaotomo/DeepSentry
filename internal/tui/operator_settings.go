@@ -10,8 +10,8 @@ import (
 
 	"ai-edr/internal/config"
 	"ai-edr/internal/mcp"
-	"ai-edr/internal/modelservice"
 	"ai-edr/internal/operatorcli"
+	"ai-edr/internal/security"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -40,7 +40,10 @@ func (m *AgentModel) refreshOperatorStatus() bool {
 }
 
 func (m *AgentModel) cancelOperatorSetting() {
-	m.settingsCancel()
+	if m.settingsCancel != nil {
+		m.settingsCancel()
+	}
+	m.settingsClarifying = false
 	m.settingsCancel = nil
 	m.settingsRequest = ""
 	m.settingsAttempts = 0
@@ -52,8 +55,37 @@ func (m *AgentModel) cancelOperatorSetting() {
 	m.scheduleInputCursorAnchor()
 }
 
+func (m *AgentModel) answerSettingsQuestion(answer string) tea.Cmd {
+	switch strings.ToLower(answer) {
+	case "取消", "算了", "不改了", "cancel":
+		m.clearInputDraft()
+		m.resetInputUndo()
+		m.cancelOperatorSetting()
+		return nil
+	}
+	// Only user input can supply values. Do not copy the model's own
+	// clarification into the request as if it were user authorization.
+	request := m.settingsRequest + "\n用户补充（以本次修正为准）：" + answer
+	if len(request) > 8192 || len(m.draftImages) > 0 {
+		m.appendLine("info", "设置和补充合计限 8 KiB 纯文本，输入已保留。Esc 可取消。", "settings clarification")
+		m.refreshViewport()
+		return nil
+	}
+	m.settingsClarifying = false
+	m.appendSubmittedUserLine(security.RedactSensitiveText(answer), false, "", nil)
+	return m.requestOperatorSetting(request)
+}
+
 func (m *AgentModel) requestOperatorSetting(text string) tea.Cmd {
-	if m.running || m.pendingAsk != nil || m.operatorWorkCancel != nil || m.settingsCancel != nil || m.consoleConnecting {
+	return m.startOperatorSetting(text, false)
+}
+
+func (m *AgentModel) startOperatorSetting(text string, directModel bool) tea.Cmd {
+	query, local := operatorcli.LocalSettingsQuery(text)
+	if directModel {
+		local = false
+	}
+	if (m.running && !local && text != "") || m.pendingAsk != nil || m.operatorWorkCancel != nil || m.settingsCancel != nil || m.consoleConnecting {
 		m.appendLine("info", "请完成或停止当前请求后再调整设置，输入已保留。", "operator settings")
 		m.refreshViewport()
 		return nil
@@ -69,14 +101,23 @@ func (m *AgentModel) requestOperatorSetting(text string) tea.Cmd {
 	m.returnToLiveTail()
 	defer func() { m.recalcLayout(); m.refreshViewport(); m.scheduleInputCursorAnchor() }()
 	if text == "" {
-		m.appendLine("info", "直接描述要查询或调整的设置，例如 /settings 开启智能脱敏。\n设置语句会发送给当前模型，由模型理解整句话，再由 Agent 校验并执行。普通输入也支持修改设置。", "operator settings")
+		m.appendLine("info", "自然语言设置语句会发送给当前模型。可以一次调整多项，缺少信息时直接补充，Esc 取消。--get 在本机只读查询，无需模型。\n/settings --get max_steps chat.max_concurrent\n/settings 查询定时任务时区和检查间隔\n/settings --preview 把模型等待改为三分钟\n/settings 开启智能脱敏\n/settings 主任务初始 40 步，子任务初始 12 步", "operator settings")
+		return nil
+	}
+	if local {
+		result, err := config.ReadOperatorConfigFields(query.Paths)
+		if err != nil {
+			m.appendLine("error", security.RedactSensitiveText(err.Error()), "operator settings")
+		} else {
+			m.appendLine("settings_result", result, result)
+		}
 		return nil
 	}
 	m.settingsRequest, m.settingsAttempts = text, 0
-	return m.requestSettingsAttempt(nil)
+	return m.requestSettingsAttempt(nil, directModel)
 }
 
-func (m *AgentModel) requestSettingsAttempt(failure *operatorcli.SettingsFailure) tea.Cmd {
+func (m *AgentModel) requestSettingsAttempt(failure *operatorcli.SettingsFailure, directModel bool) tea.Cmd {
 	parent := m.balanceCtx
 	if parent == nil {
 		parent = context.Background()
@@ -84,7 +125,9 @@ func (m *AgentModel) requestSettingsAttempt(failure *operatorcli.SettingsFailure
 	cfg := m.operatorConfig()
 	m.settingsAttempts++
 	text := m.settingsRequest
-	if failure == nil {
+	if directModel {
+		m.appendLine("info", "正在核对主模型账号目录，无需当前模型回答。", "model use")
+	} else if failure == nil {
 		m.appendLine("info", "正在交给主模型 "+cfg.ModelDisplayInfo()+" 理解设置 → 生成配置操作 → 执行 → 回读验证与生效检查。", "settings model request")
 	} else {
 		m.appendLine("info", fmt.Sprintf("设置操作未完成，已将失败原因和最新配置交回主模型自动修正（%d/%d）。", m.settingsAttempts, operatorcli.MaxSettingsExecutionAttempts), "settings retry")
@@ -93,22 +136,21 @@ func (m *AgentModel) requestSettingsAttempt(failure *operatorcli.SettingsFailure
 	m.recalcLayout()
 	m.refreshViewport()
 	// Keep the recovery path usable after an accidentally short timeout.
-	cfg.LLMTimeoutSec = max(45, cfg.EffectiveLLMTimeout())
-	ctx, cancel := context.WithTimeout(parent, time.Duration(cfg.LLMTimeoutSec)*time.Second)
+	ctx, cancel := context.WithTimeout(parent, time.Duration(max(45, cfg.EffectiveLLMTimeout()))*time.Second)
 	m.settingsCancel = cancel
 	m.settingsID++
 	id := m.settingsID
 	return func() tea.Msg {
 		defer cancel()
-		decision, err := operatorcli.InterpretSettingsWithFailure(ctx, cfg, text, failure)
+		var decision operatorcli.SettingsDecision
+		var err error
+		if directModel {
+			decision = operatorcli.SettingsDecision{Action: "set_model", ModelID: text}
+		} else {
+			decision, err = operatorcli.InterpretSettingsWithFailure(ctx, cfg, text, failure)
+		}
 		if err == nil && decision.Action == "set_model" {
-			primary := cfg.ConfigForModel(cfg.EffectiveModels()[0])
-			models, catalogErr := primary.ListModelCatalog(ctx)
-			if catalogErr != nil {
-				err = errors.New("无法读取当前服务商的模型目录，本次未保存模型切换")
-			} else if _, found := modelservice.FindCatalogModel(models, decision.ModelID); !found {
-				err = errors.New("当前服务商的模型目录未列出该型号，请用 /model list 核对完整 ID")
-			}
+			decision.ModelID, err = operatorcli.ResolveSettingsModel(ctx, cfg, decision.ModelID)
 		}
 		if err == nil {
 			err = ctx.Err()
@@ -122,6 +164,11 @@ func (m *AgentModel) applyOperatorSetting(msg operatorSettingsMsg) tea.Cmd {
 		return nil
 	}
 	m.settingsCancel = nil
+	defer func() {
+		if !m.settingsClarifying && m.settingsCancel == nil && m.modeCancel == nil {
+			m.settingsRequest = ""
+		}
+	}()
 	if msg.err == nil && msg.decision.Action == "refresh_model_catalog" {
 		return m.requestModelCatalog()
 	}
@@ -130,7 +177,7 @@ func (m *AgentModel) applyOperatorSetting(msg operatorSettingsMsg) tea.Cmd {
 		if retry := m.retryOperatorSetting(msg, msg.err); retry != nil {
 			return retry
 		}
-		m.appendLine("error", msg.err.Error(), "operator settings")
+		m.appendLine("error", security.RedactSensitiveText(msg.err.Error()), "operator settings")
 	} else {
 		text, err := m.saveOperatorSetting(msg.decision, msg.profile)
 		if err == nil {
@@ -143,8 +190,13 @@ func (m *AgentModel) applyOperatorSetting(msg operatorSettingsMsg) tea.Cmd {
 			if retry := m.retryOperatorSetting(msg, err); retry != nil {
 				return retry
 			}
-			m.appendLine("error", err.Error(), "operator settings")
+			m.appendLine("error", security.RedactSensitiveText(err.Error()), "operator settings")
 		} else {
+			if msg.decision.Action == "clarify" && m.settingsRequest != "" {
+				m.settingsClarifying = true
+				m.input.Focus()
+				text += "\n直接输入补充内容并回车，Esc 取消。新的斜杠命令会结束这次设置。"
+			}
 			if msg.decision.Action == "remember_pattern" {
 				m.appendLine("settings_result", operatorcli.PatternSettingSummary(msg.decision), text)
 				m.lines[len(m.lines)-1].collapsed = true
@@ -188,15 +240,15 @@ func compactSettingsResult(text string) string {
 }
 
 func (m *AgentModel) retryOperatorSetting(msg operatorSettingsMsg, err error) tea.Cmd {
-	if m.settingsRequest == "" || m.settingsAttempts >= operatorcli.MaxSettingsExecutionAttempts || errors.Is(err, context.Canceled) {
+	if msg.decision.Action == "" || msg.decision.Action == "set_model" || msg.decision.ReadOnlyConfig() || m.settingsRequest == "" || m.settingsAttempts >= operatorcli.MaxSettingsExecutionAttempts || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return nil
 	}
-	return m.requestSettingsAttempt(&operatorcli.SettingsFailure{Decision: msg.decision, Reason: err.Error()})
+	return m.requestSettingsAttempt(&operatorcli.SettingsFailure{Decision: msg.decision, Reason: err.Error()}, false)
 }
 
 func (m *AgentModel) saveOperatorSetting(decision operatorcli.SettingsDecision, profile config.Config) (string, error) {
-	if decision.Action == "config_patch" {
-		return config.ApplyOperatorConfigPatch(decision.Changes)
+	if decision.Action == "config_patch" || decision.ReadOnlyConfig() {
+		return operatorcli.ApplyOperatorSetting(profile, decision)
 	}
 	if text, handled, err := operatorcli.ApplyPrivacySetting(decision); handled {
 		return text, err

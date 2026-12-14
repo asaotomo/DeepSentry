@@ -109,11 +109,15 @@ func runCLI() (exitCode int) {
 	chatStop := flag.Bool("chat-stop", false, "停止仍在运行的聊天服务")
 	schedulerMode := flag.Bool("scheduler", false, "仅运行本地定时任务调度器")
 	computerCheck := flag.Bool("computer-check", false, "检查本机桌面操作依赖和权限，不发送输入")
+	computerStatus := flag.Bool("computer-status", false, "只查看本机桌面驱动与权限状态，不截图、不请求权限")
 	showVersion := flag.Bool("version", false, "显示版本")
 	showHelp := flag.Bool("h", false, "显示帮助")
 	showHelpLong := flag.Bool("help", false, "显示帮助")
 	flag.Usage = printUsage
 	flag.Parse()
+	if *computerStatus {
+		return runComputerStatus()
+	}
 	if *computerCheck {
 		return runComputerCheck()
 	}
@@ -173,7 +177,7 @@ func runCLI() (exitCode int) {
 		return
 	}
 	if *showVersion {
-		fmt.Printf("DeepSentry v%s Ultimate (build %s)\n", ui.Version, ui.BuildTime)
+		fmt.Printf("DeepSentry v%s Ultimate (Build•%s)\n", ui.Version, ui.BuildTime)
 		return
 	}
 	if !*jsonOutput && !*webshellMode && !*replyFinal {
@@ -1187,6 +1191,22 @@ func launchDetachedWebShell(title string) (string, string, string, string, error
 	return reportPath, progressPath, statusPath, latestPath, nil
 }
 
+// The build smoke test must work on headless machines. A responding driver
+// and an authorized interactive desktop are two independent conditions.
+func runComputerStatus() int {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	state, err := desktop.DriverStatus(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "读取桌面状态失败："+err.Error())
+		return 1
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"driver": state.Driver, "ready": state.Ready, "reason": state.Reason}); err != nil {
+		return 1
+	}
+	return 0
+}
+
 func runComputerCheck() int {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -1194,7 +1214,7 @@ func runComputerCheck() int {
 	ready := response.OK && response.State != nil && response.State.Ready
 	if !ready && runtime.GOOS == "darwin" && response.State != nil && response.Category != "capture_failed" {
 		if err := desktop.RequestPermissions(ctx); err == nil {
-			fmt.Fprintln(os.Stderr, "已请求 macOS 授权。请在「系统设置 → 隐私与安全性」里给 computer-use-helper 打开「辅助功能」和「屏幕录制」，然后重新运行 --computer-check。更换新版 helper 后需要重新授权。")
+			fmt.Fprintln(os.Stderr, "已请求 macOS 授权。请在「系统设置 → 隐私与安全性」中，为系统提示的 DeepSentry 或启动终端打开「辅助功能」和「屏幕录制」，重启后再运行 --computer-check。")
 		}
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(response)
@@ -2318,6 +2338,7 @@ func runElegantWizardPages() error {
 		return fmt.Errorf("读取已有模型配置: %w", err)
 	}
 	savedPrimary := savedModels.ConfigForModel(savedModels.EffectiveModels()[0])
+	savedPrimary.Provider = config.CanonicalProviderID(savedPrimary.Provider)
 	// 1. 第一步：选择 AI 提供商 (用于生成智能默认值)
 	var providerLabel string
 	providerPrompt := &survey.Select{
@@ -2336,21 +2357,13 @@ func runElegantWizardPages() error {
 
 	switch providerID {
 	case "deepseek":
-		urlHelp = "DeepSeek 官方 OpenAI 兼容 Base URL；默认 deepseek-flash（产品名 V4.1 Flash）原生多模态，可接收图片与 MCP 截图回灌"
+		urlHelp = "DeepSeek 官方 OpenAI 兼容地址。Flash 支持图片和 MCP 截图，Pro 仅支持文本。"
 	case "openai":
-		urlHelp = "OpenAI 官方 Base URL；推荐 GPT-6.2 Astra，也可按账号目录选择 Sol、Terra 或 Luna。默认使用 Responses API。"
+		urlHelp = "OpenAI 官方地址，默认使用 Responses API。"
 	case "anthropic":
-		urlHelp = "Anthropic 官方 Messages API Base URL；默认 claude-opus-5-5；高难度任务可选 claude-fable-5-1"
-	case "google":
-		urlHelp = "Gemini 官方 OpenAI 兼容 Base URL；默认 gemini-3.8-flash"
-	case "qwen":
-		urlHelp = "阿里云百炼 OpenAI 兼容 Base URL；默认 qwen3.8-max，更快可选 qwen3.8-flash"
-	case "hunyuan":
-		urlHelp = "腾讯云 TokenHub OpenAI 兼容 Base URL；hunyuan-turbos-latest 已下线，默认 hy4-preview"
-	case "minimax":
-		urlHelp = "MiniMax 中国站 OpenAI 兼容 Base URL；MiniMax-M3 支持图片/视频输入、1M 上下文和工具调用"
-	case "glm":
-		urlHelp = "智谱标准 API Base URL；glm-5.3-flash 支持图片/视频/文件输入、1M 上下文和工具调用"
+		urlHelp = "Anthropic 官方 Messages API 地址。"
+	case "google", "qwen", "hunyuan", "minimax", "glm", "xai":
+		urlHelp = "使用服务商提供的 OpenAI 兼容地址，密钥和地址须属于同一区域。"
 	case "qianfan":
 		urlHelp = "千帆 Coding Plan 官方 OpenAI 兼容 Base URL；使用 Coding Plan 订阅 API Key"
 	case "volcengine":
@@ -2358,9 +2371,7 @@ func runElegantWizardPages() error {
 	case "teleai":
 		urlHelp = "电信星辰/TokenHub OpenAI 兼容 Base URL；如控制台分配了专属 endpoint，请覆盖此值"
 	case "mimo":
-		urlHelp = "MiMo Token Plan 中国站 OpenAI 兼容 Base URL；默认 mimo-v2.6-pro，更快可选 mimo-v2.6-flash 或 mimo-v2.6-pro-ultraspeed"
-	case "xai":
-		urlHelp = "xAI 官方 OpenAI 兼容 Base URL；默认 Grok 4.7，模型 ID 为 grok-4.7"
+		urlHelp = "MiMo Token Plan 中国站地址，UltraSpeed 需套餐支持。"
 	case "openrouter":
 		urlHelp = "OpenRouter 官方地址，也可填写账号所在区域的地址。填写 API Key 后按账号目录选择模型。"
 	case "lmstudio":
@@ -2378,6 +2389,12 @@ func runElegantWizardPages() error {
 	if preset, ok := config.FindProvider(providerID); ok && defaultURL == "" {
 		defaultURL = preset.APIURL
 		defaultModel = preset.Model
+		if ids := config.ProviderModelSuggestions(providerID); len(ids) > 0 {
+			urlHelp += " 内置默认 " + ids[0] + "。"
+			if len(ids) > 1 {
+				urlHelp += " 其他候选 " + strings.Join(ids[1:], "、") + "。"
+			}
+		}
 		if providerID == "ollama" {
 			urlHelp = "Ollama OpenAI 兼容端点，默认端口 11434；请先 pull 模型并启动服务"
 		}

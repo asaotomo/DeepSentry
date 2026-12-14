@@ -252,3 +252,45 @@ func TestDeepSeekLiveMediaSpeechAndSearch(t *testing.T) {
 	}
 	t.Log("extension search returned valid JSON")
 }
+
+func TestDeepSeekLiveSettingsWorkflow(t *testing.T) {
+	cfg := liveSettingsProfile(t)
+	for _, tc := range []struct {
+		text, action string
+		want         map[string]string
+	}{
+		{"定时器在哪个时区、隔几秒检查一次？查一下配置文件，别改。", "config_get", map[string]string{"scheduler_timezone": "", "scheduler_interval_sec": ""}},
+		{"帮我预览一下把手机发来的任务超时调成半小时，进度每隔一分钟报一次，先别落盘", "config_preview", map[string]string{"chat.task_timeout_sec": "1800", "chat.progress_interval_sec": "60"}},
+		{"超时调长点", "clarify", nil},
+		{"超时调长点\n用户补充（以本次修正为准）：说的是模型回复，改成四分钟。顺便把主任务的初始步数改成45，工作历史预算留24K。", "config_patch", map[string]string{"llm_timeout_sec": "240", "max_steps": "45", "history_budget_tokens": "24576"}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			d, err := InterpretSettings(t.Context(), cfg, tc.text)
+			if err != nil || d.Action != tc.action {
+				t.Fatalf("action=%s err=%v", d.Action, err)
+			}
+			if d.Action == "clarify" && strings.TrimSpace(d.Question) == "" {
+				t.Fatal("missing question")
+			}
+			got := map[string]string{}
+			for _, p := range d.Paths {
+				got[p] = ""
+			}
+			for k, v := range d.Changes {
+				data, _ := json.Marshal(v)
+				got[k] = string(data)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("unexpected field count %d, want %d", len(got), len(tc.want))
+			}
+			for field, v := range tc.want {
+				if value, ok := got[field]; !ok || value != v {
+					t.Fatalf("wrong setting %s", field)
+				}
+			}
+			if _, err := executeSettingsDecision(t.Context(), cfg, d); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

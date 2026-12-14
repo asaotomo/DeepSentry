@@ -135,19 +135,30 @@ func ReadConfirmRequest(dir string) (ConfirmRequest, error) {
 }
 
 func WriteConfirmReply(dir string, decision string) error {
-	if decision != "allow_once" && decision != "allow_session" && decision != "allow_all_session" && decision != "deny" {
-		return errors.New("invalid confirmation decision")
-	}
 	req, err := ReadConfirmRequest(dir)
-	if err != nil || req.Seq == 0 || req.Kind == "input" {
-		return errors.New("no pending confirmation")
+	if err != nil {
+		return err
 	}
-	return writeConfirmJSON(filepath.Join(dir, "reply.json"), ConfirmReply{Seq: req.Seq, Decision: decision})
+	return writePendingReply(dir, ConfirmReply{Seq: req.Seq, Decision: decision})
+}
+
+// Service writers hold s.mu. Bind to the request seen when the message was
+// received, even if the child has advanced while we were processing it.
+func writePendingReply(dir string, reply ConfirmReply) error {
+	req, err := ReadConfirmRequest(dir)
+	if err != nil || !validConfirmReply(req, reply) {
+		return errors.New("no matching pending request")
+	}
+	if _, answered := readConfirmReply(dir); answered {
+		return errors.New("request already answered")
+	}
+	return writeConfirmJSON(filepath.Join(dir, "reply.json"), reply)
 }
 
 func WaitConfirmReply(dir string, stop <-chan struct{}, timeout time.Duration) (ConfirmReply, bool) {
-	defer os.Remove(filepath.Join(dir, "request.json"))
+	// Remove the request first so a second reply cannot briefly appear valid.
 	defer os.Remove(filepath.Join(dir, "reply.json"))
+	defer os.Remove(filepath.Join(dir, "request.json"))
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
@@ -186,16 +197,21 @@ func readConfirmReply(dir string) (ConfirmReply, bool) {
 		return reply, false
 	}
 	req, err := ReadConfirmRequest(dir)
-	if err != nil || req.Seq == 0 || reply.Seq != req.Seq {
-		return reply, false
+	return reply, err == nil && validConfirmReply(req, reply)
+}
+
+func validConfirmReply(req ConfirmRequest, reply ConfirmReply) bool {
+	if req.Seq == 0 || reply.Seq != req.Seq {
+		return false
 	}
 	if req.Kind == "input" {
-		return reply, reply.Decision == "user_input" && strings.TrimSpace(reply.Text) != ""
+		return reply.Decision == "user_input" && strings.TrimSpace(reply.Text) != ""
 	}
-	if reply.Decision != "allow_once" && reply.Decision != "allow_session" && reply.Decision != "allow_all_session" && reply.Decision != "deny" {
-		return reply, false
+	switch reply.Decision {
+	case "allow_once", "allow_session", "allow_all_session", "deny":
+		return true
 	}
-	return reply, true
+	return false
 }
 
 func writeConfirmJSON(path string, value any) error {
@@ -222,8 +238,8 @@ func writeConfirmJSON(path string, value any) error {
 
 func WriteInputReply(dir, text string) error {
 	req, err := ReadConfirmRequest(dir)
-	if err != nil || req.Kind != "input" || req.Seq == 0 || strings.TrimSpace(text) == "" {
-		return errors.New("no pending input question")
+	if err != nil {
+		return err
 	}
-	return writeConfirmJSON(filepath.Join(dir, "reply.json"), ConfirmReply{Seq: req.Seq, Decision: "user_input", Text: text})
+	return writePendingReply(dir, ConfirmReply{Seq: req.Seq, Decision: "user_input", Text: text})
 }

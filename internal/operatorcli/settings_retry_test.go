@@ -76,3 +76,51 @@ func TestSettingsExecutionRetriesAreBoundedAndKeepTheOriginalOnIOFailure(t *test
 		t.Fatal("failed backup or repeated attempts changed the configuration")
 	}
 }
+
+func TestSettingsPreviewOverridesErroneousModelWrite(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reply := `{"action":"config_patch","activate":true,"changes":{"terminal_theme":"light"}}`
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": reply}}}})
+	}))
+	defer server.Close()
+	cfg, path := settingsRetryFixture(t, server.URL)
+	before, _ := os.ReadFile(path)
+	result, err := ExecuteSettings(t.Context(), cfg, "--preview 设为浅色", "")
+	if err != nil || !strings.Contains(result, "未保存") || !strings.Contains(result, "light") {
+		t.Fatalf("preview=%q err=%v", result, err)
+	}
+	after, _ := os.ReadFile(path)
+	if string(after) != string(before) {
+		t.Fatal("model overwrote profile in preview mode")
+	}
+}
+
+func TestUnknownReadPathCanBeRepairedWithoutEscalatingToWrite(t *testing.T) {
+	replies := []string{
+		`{"action":"config_get","paths":["chat.qq.enabled"]}`,
+		`{"action":"config_patch","changes":{"terminal_theme":"light"}}`,
+		`{"action":"config_get","paths":["chat.max_concurrent"]}`,
+	}
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests >= len(replies) {
+			t.Error("unbounded settings repair")
+			w.WriteHeader(400)
+			return
+		}
+		reply := replies[requests]
+		requests++
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": reply}}}})
+	}))
+	defer server.Close()
+	cfg, path := settingsRetryFixture(t, server.URL)
+	before, _ := os.ReadFile(path)
+	result, err := ExecuteSettings(t.Context(), cfg, "现在手机任务并发是多少？", "")
+	if err != nil || !strings.Contains(result, "chat.max_concurrent") || requests != 3 {
+		t.Fatalf("read=%q requests=%d err=%v", result, requests, err)
+	}
+	after, _ := os.ReadFile(path)
+	if string(after) != string(before) {
+		t.Fatal("model overwrote profile when correcting a read-only query")
+	}
+}

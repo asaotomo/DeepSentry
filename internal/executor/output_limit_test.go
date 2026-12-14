@@ -2,6 +2,8 @@ package executor
 
 import (
 	"ai-edr/internal/config"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +21,68 @@ func TestTruncateOutputPreservesUTF8(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, "你") {
 		t.Fatalf("truncated output lost readable prefix: %q", got)
+	}
+}
+
+func TestStreamingWriterBoundsNewlineFreeOutput(t *testing.T) {
+	collector := newOutputCollector(7)
+	var lines []string
+	stream := newStreamingOutputWriter(collector, func(line string) { lines = append(lines, line) })
+	chunk := []byte(strings.Repeat("你好", 8192))
+	for i := 0; i < 128; i++ {
+		if n, err := stream.Write(chunk); n != len(chunk) || err != nil {
+			t.Fatalf("write %d: n=%d err=%v", i, n, err)
+		}
+		if len(stream.pending) > collector.maxBytes {
+			t.Fatalf("unbounded pending line: %d bytes", len(stream.pending))
+		}
+	}
+	_, _ = stream.Write([]byte("\nok\nlast"))
+	stream.flush()
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "你好…") || !strings.Contains(lines[0], "已截断") || lines[1] != "ok\n" || lines[2] != "last" {
+		t.Fatalf("unexpected stream events: %q", lines)
+	}
+	if out := collector.result(); !strings.HasPrefix(out, "你好\n") || !utf8.ValidString(out) || strings.Count(out, "输出已截断") != 1 {
+		t.Fatalf("invalid truncated result: %q", out)
+	}
+}
+
+func TestStreamingWriterHandlesSplitUTF8AndExactLimit(t *testing.T) {
+	const input = "第一行\r\n第二行"
+	collector := newOutputCollector(len(input))
+	var lines []string
+	stream := newStreamingOutputWriter(collector, func(line string) { lines = append(lines, line) })
+	for _, b := range []byte(input) {
+		_, _ = stream.Write([]byte{b})
+	}
+	stream.flush()
+	stream.flush()
+	if collector.result() != input || len(lines) != 2 || lines[0] != "第一行\r\n" || lines[1] != "第二行" {
+		t.Fatalf("result=%q events=%q", collector.result(), lines)
+	}
+}
+
+func TestCommandAlreadyStoppedHasNoSideEffects(t *testing.T) {
+	stop := make(chan struct{})
+	close(stop)
+	dst := filepath.Join(t.TempDir(), "copy.txt")
+	for _, command := range []string{"echo running", `upload "missing" "` + dst + `"`} {
+		out, err := (&LocalExecutor{}).RunWithStreamingAndStop(command, nil, stop)
+		if !errors.Is(err, context.Canceled) || out != "" {
+			t.Fatalf("ran stopped command: output=%q err=%v", out, err)
+		}
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("stopped transfer wrote a destination: %v", err)
+	}
+	if _, err := runLocalShellCommandWithStop("echo running", nil, stop); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped local shell returned %v", err)
+	}
+	if _, err := (&SSHExecutor{}).RunWithStreamingAndStop("echo running", nil, stop); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped SSH returned %v", err)
+	}
+	if _, err := RunOnTargetWithStop(config.TargetConfig{Protocol: "invalid"}, "echo running", stop); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped fleet target returned %v", err)
 	}
 }
 
@@ -70,9 +134,13 @@ func TestTruncateOutput(t *testing.T) {
 }
 
 func TestLocalExecutorRunWithStreamingEmitsLines(t *testing.T) {
+	command, newline := "printf 'one\\n'; printf 'two\\n'", "\n"
+	if runtime.GOOS == "windows" {
+		command, newline = "echo one&echo two", "\r\n"
+	}
 	for i := 0; i < 50; i++ {
 		var lines []string
-		out, err := (&LocalExecutor{}).RunWithStreaming("printf 'one\\n'; printf 'two\\n'", func(line string) {
+		out, err := (&LocalExecutor{}).RunWithStreaming(command, func(line string) {
 			lines = append(lines, line)
 		})
 		if err != nil {
@@ -81,7 +149,7 @@ func TestLocalExecutorRunWithStreamingEmitsLines(t *testing.T) {
 		if !strings.Contains(out, "one") || !strings.Contains(out, "two") {
 			t.Fatalf("iteration %d: expected collected output to include both lines, got %q", i, out)
 		}
-		if len(lines) != 2 || lines[0] != "one\n" || lines[1] != "two\n" {
+		if len(lines) != 2 || lines[0] != "one"+newline || lines[1] != "two"+newline {
 			t.Fatalf("iteration %d: expected two streamed lines, got %#v", i, lines)
 		}
 	}
@@ -250,6 +318,7 @@ func TestLocalExecutorPreservesEmbeddedLocalRunText(t *testing.T) {
 func TestExpandLocalPathExpandsHomePrefix(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
 	got := expandLocalPath("~/Downloads/test_flag.zip")
 	want := filepath.Join(home, "Downloads", "test_flag.zip")
@@ -264,6 +333,7 @@ func TestExpandLocalPathExpandsHomePrefix(t *testing.T) {
 func TestCopyLocalFileExpandsTildeDestination(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	src := filepath.Join(t.TempDir(), "source.txt")
 	if err := os.WriteFile(src, []byte("flag-data"), 0644); err != nil {
 		t.Fatal(err)
@@ -278,7 +348,7 @@ func TestCopyLocalFileExpandsTildeDestination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected expanded destination to exist: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
+	if got := info.Mode().Perm(); runtime.GOOS != "windows" && got != 0o600 {
 		t.Fatalf("downloaded evidence mode=%o want 600", got)
 	}
 	if strings.Contains(out, "~/Downloads") {

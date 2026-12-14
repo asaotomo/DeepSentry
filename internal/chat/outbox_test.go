@@ -235,3 +235,94 @@ func TestDeliverySequenceRejectsOverflow(t *testing.T) {
 		}
 	}
 }
+
+func TestQQRefreshReservesDistinctSequencesAndKeepsUncertainItems(t *testing.T) {
+	s := testService(t, nil)
+	c := testChannel()
+	c.Platform = "qqbot"
+	c.AppID = "bot"
+	s.channels[c.Name] = c
+	fresh := testMessage("fresh", "")
+	own := owner(c, fresh)
+	for _, id := range []string{"first", "second", "uncertain", "obsolete", "long"} {
+		if err := s.queueDelivery(delivery{id: id, channel: c, message: testMessage(id, ""), text: "answer"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := s.box.items["first"]
+	first.Chunks = []string{"part 1", "part 2", "part 3"}
+	first.Next = 1
+	first.Status = "failed"
+	s.box.items["second"].Status = "failed"
+	s.box.items["uncertain"].Status = "uncertain"
+	s.box.items["obsolete"].Status = "failed"
+	s.box.items["obsolete"].Channel.AppID = "previous"
+	s.noteReplyContextLocked(c, own, fresh)
+	if first.Next != 1 || s.box.items["uncertain"].Status != "uncertain" || s.box.items["obsolete"].Status != "failed" {
+		t.Fatal("reset a partially delivered, uncertain or replaced-account message")
+	}
+	if err := s.queueDelivery(delivery{id: "new", channel: c, message: fresh, text: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	var sent struct {
+		ID  string `json:"msg_id"`
+		Seq uint32 `json:"msg_seq"`
+	}
+	s.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/app/getAppAccessToken" {
+			return jsonResponse(map[string]string{"access_token": "token"}), nil
+		}
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			t.Fatal(err)
+		}
+		return jsonResponse(map[string]int{"code": 0}), nil
+	})}
+	s.deliverOutbox(s.box.items["long"])
+	if sent.ID != "fresh" || sent.Seq != s.box.items["long"].Message.DeliverySeq || sent.Seq == 0 {
+		t.Fatalf("long task sent using stale credentials: %+v", sent)
+	}
+	restored := testService(t, nil)
+	restored.cfg.Store = s.cfg.Store
+	if err := restored.restoreOutbox(); err != nil {
+		t.Fatal(err)
+	}
+	sequences := map[uint32]string{}
+	for _, id := range []string{"first", "second", "long", "new"} {
+		i := restored.box.items[id]
+		if i == nil || i.Message.ID != "fresh" || !(i.Status == "pending" || i.Status == "delivered") {
+			t.Fatalf("missing refreshed item %s: %+v", id, i)
+		}
+		for n := range i.Chunks {
+			seq := i.Message.DeliverySeq + uint32(n)
+			if prev := sequences[seq]; prev != "" {
+				t.Fatalf("duplicate sequence %d: %s and %s", seq, id, prev)
+			}
+			sequences[seq] = id
+		}
+	}
+}
+
+func TestManualRetrySaveFailureDoesNotEnableAutomaticReplay(t *testing.T) {
+	s, i := outboxFixture(t)
+	i.Channel.Platform = "weixin"
+	i.Status = "uncertain"
+	own := owner(i.Channel, i.Message)
+	original := i.Message.ID
+	path := s.outboxPath(i.ID)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out := s.retryDeliveryLocked(own, i.ID, testMessage("retry", "")); !strings.Contains(out, "失败") {
+		t.Fatal(out)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	s.noteReplyContextLocked(i.Channel, own, testMessage("another", ""))
+	if i.Status != "uncertain" || i.Message.ID != original {
+		t.Fatalf("lost uncertain status after failed save: %+v", i)
+	}
+}

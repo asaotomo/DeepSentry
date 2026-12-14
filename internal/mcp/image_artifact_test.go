@@ -101,14 +101,14 @@ func maxIntForTest(a, b int) int {
 }
 
 func TestHawkEyePromptPrioritizesWorkflowAndCoreTools(t *testing.T) {
-	r := &Registry{tools: map[string]*ExternalTool{}, handlers: map[string]ToolHandler{}, aliases: map[string]string{}, ambiguous: map[string]bool{}}
+	r := NewRegistry()
 	handler := func(map[string]string) (string, error) { return "ok", nil }
 	for _, name := range []string{"hawkeye_capture_state", "browser_snapshot", "hawkeye_evaluate", "browser_tabs"} {
 		r.RegisterHandler("hawkeye__"+name, ExternalTool{Name: "hawkeye__" + name, OriginalName: name, Server: "hawkeye", Description: strings.Repeat(name+" ", 80)}, handler)
 	}
 	prompt := r.FormatPrompt()
 	for _, want := range []string{
-		"HawkEye 扩展 1.0.7 / MCP Server 1.0.15 深度适配工作流", "禁止再用 execute", "browser_select_option",
+		"HawkEye 扩展 1.0.8 / MCP Server 1.0.15 深度适配工作流", "禁止再用 execute", "browser_select_option",
 		"clickMode=trusted", "inputMode=trusted", "GET 无 body", "playbackRate",
 		"mcp:hawkeye__browser_tabs",
 	} {

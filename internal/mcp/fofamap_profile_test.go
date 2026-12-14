@@ -20,13 +20,13 @@ func TestFofaMapV201ProfileCoversAuthoritativeServerContract(t *testing.T) {
 }
 
 func TestHasFofaMapTools(t *testing.T) {
-	empty := &Registry{tools: map[string]*ExternalTool{}, handlers: map[string]ToolHandler{}, aliases: map[string]string{}, ambiguous: map[string]bool{}}
+	empty := NewRegistry()
 	if empty.HasFofaMapTools() {
 		t.Fatal("empty registry should not report FofaMap")
 	}
 	ready := &Registry{tools: map[string]*ExternalTool{
 		"fofamap__fofa_search": {Name: "fofamap__fofa_search", OriginalName: "fofa_search", Server: "fofamap"},
-	}, handlers: map[string]ToolHandler{}, aliases: map[string]string{}, ambiguous: map[string]bool{}}
+	}, handlers: map[string]contextToolHandler{}, aliases: map[string]string{}, ambiguous: map[string]bool{}}
 	if !ready.HasFofaMapTools() {
 		t.Fatal("FofaMap search tool should be detected")
 	}
@@ -160,7 +160,7 @@ func TestValidateAndCoerceMCPArgsResolvesDefsAndAnyOfArray(t *testing.T) {
 }
 
 func TestFofaMapPromptExplainsSafeWorkflow(t *testing.T) {
-	r := &Registry{tools: map[string]*ExternalTool{}, handlers: map[string]ToolHandler{}, aliases: map[string]string{}, ambiguous: map[string]bool{}}
+	r := NewRegistry()
 	for _, name := range FofaMapKnownToolNames() {
 		r.tools["fofamap__"+name] = &ExternalTool{Name: "fofamap__" + name, OriginalName: name, Server: "fofamap", Description: name}
 	}

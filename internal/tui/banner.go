@@ -142,7 +142,7 @@ func buildBannerLeft(info StartupInfo, colW int) []string {
 	for _, line := range wrapPlain(brandTagline, colW) {
 		lines = append(lines, centerStyledLine(styleBannerTagline.Render(line), colW))
 	}
-	meta := fmt.Sprintf("Build · %s · %s", sanitizeTUIText(firstNonEmpty(info.BuildTime, "dev")), ui.StudioName)
+	meta := fmt.Sprintf("Build•%s · %s", sanitizeTUIText(firstNonEmpty(info.BuildTime, "dev")), ui.StudioName)
 	lines = append(lines, centerStyledLine(styleBannerLabel.Render(meta), colW))
 	lines = append(lines, centerStyledLine(styleBannerLabel.Render(ui.StudioSiteLine), colW))
 	return lines

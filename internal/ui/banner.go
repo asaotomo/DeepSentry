@@ -7,7 +7,7 @@ import (
 // 可通过 -ldflags "-X ai-edr/internal/ui.Version=... -X ai-edr/internal/ui.BuildTime=..." 注入
 var (
 	Version   = "2.0.7"
-	BuildTime = "dev"
+	BuildTime = "2026-12-14-Ultimate"
 )
 
 const (
@@ -26,6 +26,6 @@ func PrintBanner() {
 	fmt.Println(TerminalText(fmt.Sprintf("\033[1;32m :: Studio             :: \033[0m   %s", StudioName)))
 	fmt.Println(TerminalText(fmt.Sprintf("\033[1;32m :: Site               :: \033[0m   %s", StudioURL)))
 	fmt.Printf("%s\n", TerminalText("\033[1;32m :: Author             :: \033[0m   asaotomo"))
-	fmt.Printf("%s\n", TerminalText(fmt.Sprintf("\033[1;34m :: Build Time         :: \033[0m   %s", BuildTime)))
+	fmt.Printf("%s\n", TerminalText(fmt.Sprintf("\033[1;34m :: Build•%s\033[0m", BuildTime)))
 	fmt.Println(TerminalText("\033[0;90m==============================================================\033[0m"))
 }

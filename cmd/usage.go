@@ -40,6 +40,7 @@ DeepSentry — AI 安全应急 Agent
   deepsentry console --list
   deepsentry console --port /dev/ttyUSB0 --baud 115200
   deepsentry model --help
+  deepsentry model presets                 # 离线查看内置模型，可追加服务商名称
 
   deepsentry --tui --pick-session              # TUI 选择恢复会话
   go run ./cmd/benchmark/ -c config.yaml --tui # Benchmark 可视化
@@ -61,7 +62,8 @@ DeepSentry — AI 安全应急 Agent
   -reply-final      仅输出最终任务结论（供聊天机器人回复）
   -webshell         WebShell/非 TTY 友好模式（提交后台执行，立即返回报告/进度路径）
   --no-color        禁用彩色输出（默认启用颜色）
-  --computer-check  检查本机 Computer Use 驱动、权限与桌面状态，不发送输入
+  --computer-status 只查看桌面驱动和权限状态，不截图、不请求权限
+  --computer-check  检查本机桌面权限，测试截图后删除，不发送输入
   --theme string    TUI 主题：auto（默认）| dark | light
   -chat             运行聊天机器人控制服务
   -chat-setup-cli   终端选平台、扫码/输入凭据、状态/连接检查和解绑

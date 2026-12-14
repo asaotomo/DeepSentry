@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -113,17 +114,28 @@ func (s *Service) settleSteeringLocked(target string, dir string) {
 	}
 }
 
+var errSteeringConsumed = errors.New("supplement already consumed")
+
 // Compete atomically with the child's rename-to-used before cancelling a supplement.
-func (s *Service) cancelPendingLocked(id string, stopAll bool) bool {
+func (s *Service) cancelPendingLocked(id string, stopAll bool) error {
 	p, ok := s.pending[id]
 	if ok && p.steerTarget != "" {
 		base := filepath.Join(filepath.Dir(s.cfg.Store), "confirm", p.steerTarget, p.steerFile)
 		if err := os.Rename(base+".json", base+".cancelled"); err == nil {
 			_ = os.Remove(base + ".cancelled")
-		} else if _, err := os.Stat(base + ".used"); err == nil && !stopAll {
-			return false
+		} else if !stopAll {
+			_, usedErr := os.Stat(base + ".used")
+			if usedErr == nil {
+				return errSteeringConsumed
+			}
+			// Only a finished target can have cleaned its directory and left
+			// this supplement queued as an ordinary follow-up. Otherwise a
+			// failed rename may leave the input readable by the child.
+			if !os.IsNotExist(err) || !os.IsNotExist(usedErr) || jobLive(s.jobs[p.steerTarget]) {
+				return err
+			}
 		}
 	}
 	delete(s.pending, id)
-	return true
+	return nil
 }

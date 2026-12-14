@@ -99,3 +99,40 @@ func TestHawkEyeIntentRoutesCompleteWorkflowSchemas(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactBrowserSelectionFollowsRequestedControl(t *testing.T) {
+	var catalog []mcp.ExternalTool
+	for _, name := range mcp.HawkEyeKnownToolNames() {
+		catalog = append(catalog, mcp.ExternalTool{Name: "hawkeye__" + name, OriginalName: name, Server: "hawkeye"})
+	}
+	for _, tc := range []struct {
+		request string
+		want    []string
+	}{
+		{"填写网页表单，选择下拉框，等待保存成功", []string{"browser_fill_form", "browser_select_option", "browser_wait_for"}},
+		{"浏览器悬停菜单，拖动列表项", []string{"browser_hover", "browser_drag"}},
+		{"网页弹窗，返回上一页", []string{"browser_handle_dialog", "browser_go_back"}},
+		{"标签页前进并刷新", []string{"browser_tabs", "browser_go_forward", "browser_reload"}},
+	} {
+		selected := selectMCPToolsForContext(catalog, 9, tc.request, nil)
+		names := map[string]bool{}
+		for _, tool := range selected {
+			names[tool.OriginalName] = true
+		}
+		for _, name := range append(tc.want, "browser_snapshot") {
+			if !names[name] {
+				t.Errorf("%s missing %s in %v", tc.request, name, names)
+			}
+		}
+	}
+}
+
+func TestToolSelectionIgnoresSyntheticBrowserOutput(t *testing.T) {
+	h := []Message{{Role: "user", Content: "填写网页表单"}, {Role: "user", Content: "网页控件来自工具，不应替换任务", Synthetic: true}}
+	if got := recentToolSelectionContext(h, 4096); got != h[0].Content {
+		t.Fatal(got)
+	}
+	if got := recentToolSelectionContext(h[1:], 4096); got != "" {
+		t.Fatal(got)
+	}
+}

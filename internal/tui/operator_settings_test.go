@@ -140,6 +140,9 @@ func TestSettingsCommandHelpStaysLocal(t *testing.T) {
 }
 
 func TestNaturalModelChangeUsesTheActiveProviderCatalog(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	viper.Reset()
 	previous := config.GlobalConfig
 	t.Cleanup(func() { config.GlobalConfig = previous; viper.Reset() })
@@ -149,9 +152,21 @@ func TestNaturalModelChangeUsesTheActiveProviderCatalog(t *testing.T) {
 		}
 		switch req.URL.Path {
 		case "/v1/chat/completions":
-			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"action\":\"set_model\",\"model_id\":\"other-fixture\"}"}}]}`)
+			var request struct{ Messages []struct{ Content string } }
+			if err := json.NewDecoder(req.Body).Decode(&request); err != nil || len(request.Messages) < 2 {
+				t.Error("missing model selection request")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			id := "other-fixture"
+			if strings.Contains(request.Messages[1].Content, "MiniMax M4") {
+				id = "minimax-m4"
+			} else if strings.Contains(request.Messages[1].Content, "hy4") {
+				id = "hy4"
+			}
+			fmt.Fprintf(w, `{"choices":[{"message":{"content":"{\"action\":\"set_model\",\"model_id\":\"%s\"}"}}]}`, id)
 		case "/v1/models":
-			fmt.Fprint(w, `{"data":[{"id":"other-fixture"}]}`)
+			fmt.Fprint(w, `{"data":[{"id":"other-fixture"},{"id":"MiniMax-M4"}]}`)
 		default:
 			t.Errorf("unexpected provider route %s", req.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -188,5 +203,102 @@ func TestNaturalModelChangeUsesTheActiveProviderCatalog(t *testing.T) {
 	}
 	if config.GlobalConfig.ModelName != "other-fixture" || config.GlobalConfig.ApiKey != "primary-fixture-key" {
 		t.Fatal("the saved setting did not apply after reloading the profile")
+	}
+	cmd = m.requestOperatorSetting("换成 MiniMax M4")
+	decision = cmd().(operatorSettingsMsg)
+	if decision.err != nil || decision.decision.ModelID != "MiniMax-M4" {
+		t.Fatalf("expected the spelling returned by the catalog, got %q, %v", decision.decision.ModelID, decision.err)
+	}
+	m.applyOperatorSetting(decision)
+	before, err := os.ReadFile(profile)
+	if err != nil || !strings.Contains(string(before), "MiniMax-M4") || !json.Valid(before) {
+		t.Fatal("the catalog spelling was not saved in the JSON profile")
+	}
+	cmd = m.requestOperatorSetting("换成 hy4")
+	decision = cmd().(operatorSettingsMsg)
+	if decision.err == nil || m.applyOperatorSetting(decision) != nil {
+		t.Fatal("a missing model was accepted or retried through another action")
+	}
+	after, err := os.ReadFile(profile)
+	if err != nil || string(before) != string(after) {
+		t.Fatal("the failed model selection changed the saved profile")
+	}
+}
+
+func TestSettingsClarificationAndLocalQuery(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	viper.Reset()
+	previous := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = previous; viper.Reset() })
+	const first, supplement, question = "把超时调长点", "模型等四分钟，子 Agent 并发三个", "指哪一种超时？"
+	calls := make(chan string, 16)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Messages []struct{ Role, Content string }
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || len(body.Messages) != 2 {
+			t.Error("bad settings request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		text := body.Messages[1].Content
+		calls <- text
+		reply := `{"action":"clarify","question":"` + question + `"}`
+		if text != first {
+			reply = `{"action":"config_patch","changes":{"llm_timeout_sec":240,"execution_budget.subagent_concurrency":3}}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, reply)
+	}))
+	t.Cleanup(model.Close)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	original := "provider: deepseek\napi_key: fixture\napi_protocol: openai_chat\nmodel_name: fixture\napi_url: " + model.URL + "/v1\nllm_timeout_sec: 60\n"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.InitConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	m := NewAgentModel(nil, "fixture", "local", 30, true, false, StartupInfo{})
+	m.width, m.height = 130, 30
+	m.recalcLayout()
+	submit := func(input string) {
+		t.Helper()
+		cmd := submitStatusTestInput(&m, input)
+		if cmd == nil {
+			t.Fatalf("missing request for %q: %s", input, m.viewportPlain)
+		}
+		next, _ := m.Update(cmd())
+		m = next.(AgentModel)
+	}
+	submit("/设置　" + first)
+	if !m.settingsClarifying || !strings.Contains(m.viewportPlain, question) || !strings.Contains(m.inputHintText(), "补充设置") {
+		t.Fatal(m.viewportPlain)
+	}
+	submit(supplement)
+	if m.settingsClarifying || m.settingsRequest != "" || len(m.inputHistory) != 0 || m.running || len(calls) != 2 {
+		t.Fatalf("settings did not finish privately: %s", m.viewportPlain)
+	}
+	if <-calls != first {
+		t.Fatal("alias or Unicode whitespace damaged the initial request")
+	}
+	if text := <-calls; !strings.Contains(text, first) || !strings.Contains(text, supplement) || strings.Contains(text, question) {
+		t.Fatal("expected exactly the user's original and supplemental instructions")
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(saved), "llm_timeout_sec: 240") || !strings.Contains(string(saved), "subagent_concurrency: 3") {
+		t.Fatal(m.viewportPlain)
+	}
+	m.running = true
+	if cmd := submitStatusTestInput(&m, "/setting --get llm_timeout_sec，execution_budget.subagent_concurrency"); cmd != nil || len(calls) != 0 || !strings.Contains(m.viewportPlain, "只读") || !m.running {
+		t.Fatal("local query submitted a model request or did not display values")
+	}
+	m.running = false
+	submit("/settings " + first)
+	next, _ := m.Update(filteredInputKey(tea.KeyMsg{Type: tea.KeyEsc}))
+	m = next.(AgentModel)
+	if m.settingsClarifying || m.settingsRequest != "" || m.running {
+		t.Fatal("Esc did not clear pending settings")
 	}
 }

@@ -100,15 +100,8 @@ func (s *Service) queueDelivery(d delivery) error {
 	if _, exists := s.box.items[i.ID]; exists {
 		return nil
 	}
-	i.Message.DeliverySeq = 1
-	for _, old := range s.box.items {
-		if event(old.Channel, old.Message) == event(i.Channel, i.Message) {
-			next, err := checkedDeliverySeq(old.Message.DeliverySeq, len(old.Chunks))
-			if err != nil {
-				return err
-			}
-			i.Message.DeliverySeq = max(i.Message.DeliverySeq, next)
-		}
+	if err := s.reserveSequenceLocked(i); err != nil {
+		return err
 	}
 	if err := s.saveOutbox(i); err != nil {
 		return err
@@ -116,6 +109,28 @@ func (s *Service) queueDelivery(d delivery) error {
 	s.box.items[i.ID] = i
 	return nil
 }
+
+// QQ deduplicates on the inbound message and sequence. Reserve a disjoint range
+// for all parts, including when several older replies move to the same new ID.
+func (s *Service) reserveSequenceLocked(i *OutboxItem) error {
+	base := uint32(1)
+	for _, old := range s.box.items {
+		if old.Channel.Name != i.Channel.Name || old.Message.Chat != i.Message.Chat || old.Message.ID != i.Message.ID {
+			continue
+		}
+		next, err := checkedDeliverySeq(old.Message.DeliverySeq, len(old.Chunks))
+		if err != nil {
+			return err
+		}
+		base = max(base, next)
+	}
+	if _, err := checkedDeliverySeq(base, i.partCount()-1); err != nil {
+		return err
+	}
+	i.Message.DeliverySeq = base
+	return nil
+}
+
 func (s *Service) deliveryChannel(item *OutboxItem) (config.ChatChannel, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -125,8 +140,12 @@ func (s *Service) deliveryChannel(item *OutboxItem) (config.ChatChannel, bool) {
 			return config.ChatChannel{}, false
 		}
 		if item.ConfirmSeq != 0 {
-			req, err := ReadConfirmRequest(filepath.Join(filepath.Dir(s.cfg.Store), "confirm", item.JobID))
+			dir := filepath.Join(filepath.Dir(s.cfg.Store), "confirm", item.JobID)
+			req, err := ReadConfirmRequest(dir)
 			if err != nil || req.Seq != item.ConfirmSeq {
+				return config.ChatChannel{}, false
+			}
+			if _, answered := readConfirmReply(dir); answered {
 				return config.ChatChannel{}, false
 			}
 		}
@@ -202,7 +221,11 @@ func (s *Service) outboxWorker() {
 	}
 }
 func (s *Service) deliverOutbox(i *OutboxItem) {
-	_, ok := s.deliveryChannel(i)
+	c, ok := s.deliveryChannel(i)
+	m := i.Message
+	if ok && c.Platform == "qqbot" && i.File == nil && i.Next == 0 && i.Attempts == 0 {
+		m = s.latestReplyContext(c, m)
+	}
 	s.box.mu.Lock()
 	if !ok {
 		i.RetryAt = time.Now().Add(5 * time.Second)
@@ -213,6 +236,20 @@ func (s *Service) deliverOutbox(i *OutboxItem) {
 		_ = s.saveOutbox(i)
 		s.box.mu.Unlock()
 		return
+	}
+	if m.ID != i.Message.ID {
+		// The first "sending" save below persists both ID and sequence before
+		// any network write. Leave partially delivered/retried messages alone.
+		next := *i
+		next.Message = m
+		if err := s.reserveSequenceLocked(&next); err != nil {
+			i.Status = "failed"
+			i.Error = err.Error()
+			_ = s.saveOutbox(i)
+			s.box.mu.Unlock()
+			return
+		}
+		i.Message = next.Message
 	}
 	s.box.mu.Unlock()
 	for i.Next < i.partCount() {
@@ -338,19 +375,31 @@ func (s *Service) retryDeliveryLocked(own, id string, m Message) string {
 	if i.Status != "failed" && i.Status != "uncertain" {
 		return "该回复无需手动重试。"
 	}
-	i.Message.ID = m.ID
-	i.Message.ContextToken = m.ContextToken
-	i.Message.ReplyURL = m.ReplyURL
-	i.Message.DeliverySeq = 1
-	i.Attempts = 0
-	i.Status = "pending"
-	i.Error = ""
-	i.RetryAt = time.Time{}
-	if err := s.saveOutbox(i); err != nil {
-		i.Status = "failed"
+	if err := s.retryOutboxLocked(i, m); err != nil {
 		return "保存重发请求失败。"
 	}
 	return "已安排重发尚未确认送达的部分。"
+}
+
+// Keep an uncertain delivery uncertain if the explicit retry cannot be saved.
+func (s *Service) retryOutboxLocked(i *OutboxItem, m Message) error {
+	next := *i
+	next.Message.ID = m.ID
+	next.Message.ContextToken = m.ContextToken
+	next.Message.ReplyURL = m.ReplyURL
+	next.Message.ReplyExpires = m.ReplyExpires
+	if err := s.reserveSequenceLocked(&next); err != nil {
+		return err
+	}
+	next.Attempts = 0
+	next.Status = "pending"
+	next.Error = ""
+	next.RetryAt = time.Time{}
+	if err := s.saveOutbox(&next); err != nil {
+		return err
+	}
+	*i = next
+	return nil
 }
 
 func (i *OutboxItem) partCount() int {

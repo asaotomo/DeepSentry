@@ -9,6 +9,9 @@ import (
 func (m AgentModel) renderStatusLine(w int, now time.Time) string {
 	inner := max(1, w-styleStatusBar.GetHorizontalFrameSize())
 	parts := []string{m.statusLine, m.statusContextText()}
+	if m.running && m.taskStatus.workers > 0 {
+		parts = append(parts, fmt.Sprintf("子任务 %d/%d", m.taskStatus.returned, m.taskStatus.workers))
+	}
 	if m.scheduleStatus != "" {
 		parts = append(parts, m.scheduleStatus)
 	}
@@ -26,7 +29,7 @@ func (m AgentModel) fitFooterHelp(full string, width int) string {
 	if displayWidth(full) <= width {
 		return full
 	}
-	if m.copyToast != "" || m.pendingConfirm != nil || m.pendingAsk != nil {
+	if m.copyToast != "" || m.pendingConfirm != nil || m.pendingAsk != nil || m.settingsClarifying || m.settingsCancel != nil {
 		return truncateDisplay(full, width, "…")
 	}
 	compact := "Tab 输入 · Ctrl+C 复制 · /copy 原文 · PgUp/Dn 翻页 · /help"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 
 	"ai-edr/internal/config"
 	"ai-edr/internal/modelservice"
@@ -20,6 +21,7 @@ type SettingsDecision struct {
 	Action          string               `json:"action"`
 	Question        string               `json:"question,omitempty"`
 	Changes         map[string]any       `json:"changes,omitempty"`
+	Paths           []string             `json:"paths,omitempty"`
 	Activate        *bool                `json:"activate,omitempty"`
 	Source          string               `json:"source,omitempty"`
 	Alias           string               `json:"alias,omitempty"`
@@ -49,6 +51,9 @@ func (d SettingsDecision) ChangesPrivacyRule() bool {
 }
 
 func (d SettingsDecision) ReloadsConnection() bool {
+	if d.ReadOnlyConfig() {
+		return false
+	}
 	if d.Activate != nil && !*d.Activate {
 		return false
 	}
@@ -61,6 +66,55 @@ func (d SettingsDecision) ReloadsConnection() bool {
 		}
 	}
 	return false
+}
+
+func (d SettingsDecision) ReadOnlyConfig() bool {
+	return d.Action == "config_get" || d.Action == "config_preview" || d.Action == "preview_model"
+}
+
+// Only the explicit flag takes the local path. Never infer a value or a
+// writable field from keywords in a request.
+func LocalSettingsQuery(text string) (SettingsDecision, bool) {
+	parts := strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || r == ',' || r == '，'
+	})
+	if len(parts) == 0 || parts[0] != "--get" {
+		return SettingsDecision{}, false
+	}
+	return SettingsDecision{Action: "config_get", Paths: parts[1:]}, true
+}
+
+// A request for a preview may only narrow the model's authority. Apply this
+// after schema validation, including to retries and agent-provided decisions.
+func limitSettingsWrite(d SettingsDecision, utterance string) SettingsDecision {
+	text := strings.ToLower(strings.TrimSpace(utterance))
+	preview := strings.HasPrefix(text, "--preview") || strings.HasPrefix(text, "preview ")
+	for _, phrase := range []string{"只读查询", "只看不改", "只查不改", "预览", "先别保存", "先别落盘", "不要保存", "不要落盘", "不要写入", "不要修改配置", "不要修改设置", "dry run", "dry-run", "do not save", "don't save"} {
+		if strings.Contains(text, phrase) {
+			preview = true
+			break
+		}
+	}
+	if !preview {
+		return d
+	}
+	switch d.Action {
+	case "config_get", "config_preview", "privacy_rules_list", "clarify", "unsupported":
+		return d
+	case "config_patch":
+		return SettingsDecision{Action: "config_preview", Changes: d.Changes}
+	case "set_model":
+		return SettingsDecision{Action: "preview_model", ModelID: d.ModelID}
+	case "set_llm_timeout":
+		return SettingsDecision{Action: "config_preview", Changes: map[string]any{"llm_timeout_sec": *d.LLMTimeout}}
+	case "set_theme":
+		return SettingsDecision{Action: "config_preview", Changes: map[string]any{"terminal_theme": d.Theme}}
+	default:
+		if strings.HasSuffix(d.Action, "_status") {
+			return d
+		}
+		return SettingsDecision{Action: "unsupported"}
+	}
 }
 
 type settingsPatternRule struct {
@@ -89,7 +143,11 @@ func DecodeSettingsDecision(raw, utterance string) (SettingsDecision, error) {
 	decoder.UseNumber()
 	decoder.DisallowUnknownFields()
 	var result SettingsDecision
-	if err := decoder.Decode(&result); err != nil {
+	decodeErr := decoder.Decode(&result)
+	if result.Action == "set_model" {
+		invalid = errInvalidModelSelection
+	}
+	if decodeErr != nil {
 		return SettingsDecision{}, invalid
 	}
 	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
@@ -105,7 +163,10 @@ func DecodeSettingsDecision(raw, utterance string) (SettingsDecision, error) {
 	if result.Question != "" && (result.Action != "clarify" || len(result.Question) > 1024) {
 		return SettingsDecision{}, invalid
 	}
-	if result.Changes != nil && result.Action != "config_patch" {
+	if result.Changes != nil && result.Action != "config_patch" && result.Action != "config_preview" {
+		return SettingsDecision{}, invalid
+	}
+	if result.Paths != nil && result.Action != "config_get" {
 		return SettingsDecision{}, invalid
 	}
 	if result.Label != "" && result.Action != "set_builtin_label" {
@@ -141,8 +202,12 @@ func DecodeSettingsDecision(raw, utterance string) (SettingsDecision, error) {
 		return SettingsDecision{}, invalid
 	}
 	switch result.Action {
-	case "config_patch":
-		if len(result.Changes) == 0 || len(result.Changes) > 64 {
+	case "config_get":
+		if len(result.Paths) == 0 || len(result.Paths) > 32 || result.Activate != nil || result.Source != "" || result.Alias != "" || result.Theme != "" {
+			return SettingsDecision{}, invalid
+		}
+	case "config_patch", "config_preview":
+		if len(result.Changes) == 0 || len(result.Changes) > 64 || result.Source != "" || result.Alias != "" || result.Theme != "" || (result.Action == "config_preview" && result.Activate != nil && *result.Activate) {
 			return SettingsDecision{}, invalid
 		}
 	case "privacy_on", "privacy_off", "privacy_status", "privacy_rules_list", "install_common_rules", "theme_status", "balance_status", "balance_on", "balance_off", "deepseek_tools_on", "deepseek_tools_off", "deepseek_tools_status", "thinking_status", "llm_timeout_status", "model_status", "refresh_model_catalog", "mcp_status", "console_status", "console_profile_status", "console_open_saved", "clarify", "unsupported":
@@ -244,9 +309,11 @@ func DecodeSettingsDecision(raw, utterance string) (SettingsDecision, error) {
 		}
 		switch result.Action {
 		case "set_model":
-			if !explicitModelID(utterance, result.ModelID) {
+			id, ok := requestedModelID(utterance, result.ModelID)
+			if !ok {
 				return SettingsDecision{}, invalid
 			}
+			result.ModelID = id
 		case "set_context":
 			if result.Context == nil || (*result.Context != 0 && (*result.Context < 4096 || *result.Context > 4_194_304)) {
 				return SettingsDecision{}, invalid
@@ -263,7 +330,7 @@ func DecodeSettingsDecision(raw, utterance string) (SettingsDecision, error) {
 	default:
 		return SettingsDecision{}, invalid
 	}
-	return result, nil
+	return limitSettingsWrite(result, utterance), nil
 }
 
 func PrivacyStatus() string {

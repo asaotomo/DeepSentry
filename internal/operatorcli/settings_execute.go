@@ -13,6 +13,7 @@ import (
 	"ai-edr/internal/executor"
 	"ai-edr/internal/mcp"
 	"ai-edr/internal/modelservice"
+	"ai-edr/internal/security"
 )
 
 // ExecuteSettings applies one natural-language settings request.
@@ -24,12 +25,16 @@ func ExecuteSettings(ctx context.Context, profile config.Config, utterance, deci
 	if utterance == "" {
 		return "", errors.New("缺少用户原话，无法确认要改的设置")
 	}
+	if query, ok := LocalSettingsQuery(utterance); ok {
+		return executeSettingsDecision(ctx, profile, query)
+	}
 	var failure *SettingsFailure
 	var lastErr error
 	for attempt := 1; attempt <= MaxSettingsExecutionAttempts; attempt++ {
 		var decision SettingsDecision
 		var err error
-		if attempt == 1 && strings.TrimSpace(decisionJSON) != "" {
+		supplied := attempt == 1 && strings.TrimSpace(decisionJSON) != ""
+		if supplied {
 			decision, err = DecodeSettingsDecision(decisionJSON, utterance)
 		} else {
 			decision, err = InterpretSettingsWithFailure(ctx, profile, utterance, failure)
@@ -45,6 +50,9 @@ func ExecuteSettings(ctx context.Context, profile config.Config, utterance, deci
 				return text, nil
 			}
 		}
+		if decision.ReadOnlyConfig() || decision.Action == "set_model" || errors.Is(err, errInvalidModelSelection) || (!supplied && decision.Action == "") {
+			return "", err
+		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -56,13 +64,11 @@ func ExecuteSettings(ctx context.Context, profile config.Config, utterance, deci
 
 func executeSettingsDecision(ctx context.Context, profile config.Config, decision SettingsDecision) (string, error) {
 	if decision.Action == "set_model" {
-		models, catalogErr := profile.ConfigForModel(profile.EffectiveModels()[0]).ListModelCatalog(ctx)
-		if catalogErr != nil {
-			return "", errors.New("无法读取当前服务商的模型目录，本次未保存模型切换")
+		id, err := ResolveSettingsModel(ctx, profile, decision.ModelID)
+		if err != nil {
+			return "", err
 		}
-		if _, found := modelservice.FindCatalogModel(models, decision.ModelID); !found {
-			return "", errors.New("当前服务商的模型目录未列出该型号，请用 /model list 核对完整 ID")
-		}
+		decision.ModelID = id
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -91,6 +97,9 @@ func InterpretSettings(ctx context.Context, profile config.Config, utterance str
 }
 
 func InterpretSettingsWithFailure(ctx context.Context, profile config.Config, utterance string, failure *SettingsFailure) (SettingsDecision, error) {
+	if query, ok := LocalSettingsQuery(utterance); ok {
+		return query, nil
+	}
 	instruction, masked, redactor, err := prepareSettingsInput(profile, utterance, ctx)
 	if err != nil {
 		return SettingsDecision{}, err
@@ -114,6 +123,10 @@ func InterpretSettingsWithFailure(ctx context.Context, profile config.Config, ut
 	} else if pref.Enabled {
 		profile.UserID = ""
 	}
+	// Only the interpretation transport gets recovery time. Preserve the
+	// actual saved timeout in the settings context and status response.
+	profile.LLMTimeoutSec = max(45, profile.EffectiveLLMTimeout())
+	var readOnlyAction string
 	for attempt := 0; attempt < 4; attempt++ {
 		reply, callErr := analyzer.InterpretOperatorSetting(ctx, profile, instruction, masked, json.RawMessage(SettingsIntentSchema))
 		if callErr != nil {
@@ -125,10 +138,25 @@ func InterpretSettingsWithFailure(ctx context.Context, profile config.Config, ut
 			return SettingsDecision{}, err
 		}
 		decision, decodeErr := DecodeSettingsDecision(reply, utterance)
+		// A rejected model selection must not be reinterpreted as a generic
+		// config_patch that could bypass the user's spelling or account catalog.
+		if errors.Is(decodeErr, errInvalidModelSelection) {
+			return SettingsDecision{}, decodeErr
+		}
+		if decodeErr == nil && readOnlyAction != "" && decision.Action != readOnlyAction && decision.Action != "clarify" && decision.Action != "unsupported" {
+			decodeErr = fmt.Errorf("只允许修正 %s 的字段，不能改成其他操作", readOnlyAction)
+		}
+		if decodeErr == nil && decision.ReadOnlyConfig() {
+			readOnlyAction = decision.Action
+			if decision.Action == "config_get" {
+				// Give the model the unknown path error, never the field values.
+				_, decodeErr = config.ReadOperatorConfigFields(decision.Paths)
+			}
+		}
 		if decodeErr == nil && decision.Action == "remember_pattern" {
 			decodeErr = validateGeneratedPatternTests(*decision.PatternRule)
 		}
-		if decodeErr == nil && decision.Action == "config_patch" {
+		if decodeErr == nil && (decision.Action == "config_patch" || decision.Action == "config_preview") {
 			_, decodeErr = config.PreviewOperatorConfigPatch(decision.Changes)
 		}
 		if decodeErr == nil {
@@ -170,7 +198,18 @@ func prepareSettingsInput(profile config.Config, utterance string, contexts ...c
 
 // ApplyOperatorSetting writes a decision the model has already made.
 func ApplyOperatorSetting(profile config.Config, decision SettingsDecision) (string, error) {
-	if decision.Action == "config_patch" {
+	switch decision.Action {
+	case "preview_model":
+		return "配置预览（未保存，未查询在线目录）\n主模型将切换为 " + security.RedactSensitiveText(decision.ModelID) + "。保存时将核对当前服务商的模型目录。", nil
+	case "config_get":
+		return config.ReadOperatorConfigFields(decision.Paths)
+	case "config_preview":
+		diff, err := config.PreviewOperatorConfigPatch(decision.Changes)
+		if err != nil {
+			return "", err
+		}
+		return "配置预览（已校验，未保存）\n" + diff, nil
+	case "config_patch":
 		return config.ApplyOperatorConfigPatch(decision.Changes)
 	}
 	if text, handled, err := ApplyPrivacySetting(decision); handled {

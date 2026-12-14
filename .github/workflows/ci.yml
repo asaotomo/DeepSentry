@@ -31,6 +31,9 @@ jobs:
       - name: Check formatting
         run: test -z "$(gofmt -l cmd internal)"
 
+      - name: Verify HawkEye browser and read-only profiles
+        run: node scripts/verify-hawkeye-107.mjs
+
       - name: Vet
         run: go vet ./...
 
@@ -52,11 +55,105 @@ jobs:
       - name: Race detector
         run: go test -race -count=1 ./...
 
-      - name: Cross-platform build
+      - name: Check Linux CLI version
+        run: |
+          "${RUNNER_TEMP}/deepsentry-audit" --version
+
+  release:
+    name: Build and verify seven release targets
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Both Darwin executables link Swift using the macOS SDK.
+      - name: Test native desktop process and private channel
+        run: bash scripts/build-macos.sh --test
+
+      - name: Build all platforms and package release
         run: bash build.sh
 
-      - name: Verify release binaries
+      - name: Verify standalone macOS binaries
+        shell: bash
         run: |
-          test "$(find build -maxdepth 1 -type f \( -name 'deepsentry-darwin-*' -o -name 'deepsentry-linux-*' -o -name 'deepsentry-windows-*.exe' \) | wc -l)" -eq 7
-          ./build/deepsentry-linux-amd64 --version
-          (cd build && shasum -c SHA256SUMS)
+          test "$(lipo -archs build/deepsentry-darwin-amd64)" = x86_64
+          test "$(lipo -archs build/deepsentry-darwin-arm64)" = arm64
+          for binary in build/deepsentry-darwin-{amd64,arm64}; do
+            codesign --verify --strict --verbose=2 "$binary"
+          done
+          for helper in computer-use-helper build/computer-use-helper build/bin/computer-use-helper; do
+            if [[ -e "$helper" || -L "$helper" ]]; then
+              echo "Unexpected $helper"
+              exit 1
+            fi
+          done
+
+      - name: Verify release targets, ZIP contents and SHA-256 checksums
+        working-directory: build
+        shell: bash
+        run: |
+          shasum -a 256 -c SHA256SUMS
+          shasum -a 256 -c "deepsentry-v$(tr -d '[:space:]' < ../VERSION)-all-platforms.zip.sha256"
+          python3 -I - <<'PY'
+          import hashlib
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          expected = {
+              "deepsentry-darwin-amd64", "deepsentry-darwin-arm64",
+              "deepsentry-linux-386", "deepsentry-linux-amd64", "deepsentry-linux-arm64",
+              "deepsentry-windows-386.exe", "deepsentry-windows-amd64.exe",
+          }
+          built = {path.name for os in ("darwin", "linux", "windows")
+                   for path in Path(".").glob(f"deepsentry-{os}-*")}
+          assert built == expected, built ^ expected
+          manifest = Path("SHA256SUMS").read_bytes()
+          hashes = {}
+          for line in manifest.decode().splitlines():
+              digest, name = line.split("  ", 1)
+              hashes[name.removeprefix("./")] = digest
+          targets = {name for name in hashes if name.startswith("deepsentry-")}
+          assert targets == expected, targets ^ expected
+          assert not any(Path(name).name == "computer-use-helper" for name in hashes)
+          version = Path("../VERSION").read_text().strip()
+          with ZipFile(f"deepsentry-v{version}-all-platforms.zip") as archive:
+              assert sorted(archive.namelist()) == sorted([*hashes, "SHA256SUMS"])
+              assert archive.read("SHA256SUMS") == manifest
+              for name, digest in hashes.items():
+                  assert hashlib.sha256(archive.read(name)).hexdigest() == digest, name
+          PY
+
+  windows:
+    name: Windows command and desktop helper tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test cmd.exe quoting, Unicode paths and streaming output
+        run: >-
+          go test -v -count=1 -timeout=3m
+          -run '^Test(WindowsCmdPreservesQuotedPathsAndArguments|WindowsOutput|PowerShell|ParsePowerShellCommand|ParseTransferCommand|LocalExecutorRunWithStreaming|StreamingWriter|CommandAlreadyStopped|LocalCopy|CopyLocalFile)'
+          ./internal/executor
+
+      # The real PowerShell helper echoes requests before any desktop access.
+      # Other input and failure cases use an in-process fake or a test peer.
+      - name: Test PowerShell Unicode round trips and input receipts
+        run: >-
+          go test -v -count=1 -timeout=3m
+          -run '^Test(WindowsHelperStartsAndRoundTripsUnicode|WindowsHelperCommandLine|HelperDoesNotOpenConsole|WinHelper(BrokenStream|Cancellation|ReusesProcess|ActionError)|Windows(TitleChange|OtherForeground|ProcessIdentity|ForegroundTitle)|DesktopStatusInvalidates|ReplayedInput)'
+          ./internal/desktop

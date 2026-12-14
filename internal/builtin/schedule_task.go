@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,6 +11,9 @@ import (
 )
 
 func ScheduleTask(rt Runtime, args map[string]string) (string, error) {
+	if err := rt.context().Err(); err != nil {
+		return "", err
+	}
 	action := strings.ToLower(strings.TrimSpace(arg(args, "action")))
 	if action == "" {
 		action = "plan"
@@ -102,14 +106,14 @@ func ScheduleTask(rt Runtime, args map[string]string) (string, error) {
 			return "", fmt.Errorf("id 必填")
 		}
 		r := scheduler.NewRunner(config.GlobalConfig)
-		out, err := r.RunNow(id, time.Now())
+		out, err := r.RunNowContext(rt.context(), id, time.Now())
 		if err != nil {
 			return "", err
 		}
 		return out, nil
 	case "run-due", "tick":
 		r := scheduler.NewRunner(config.GlobalConfig)
-		out, err := r.RunDue(time.Now())
+		out, err := r.RunDueContext(rt.context(), time.Now())
 		if err != nil {
 			return "", err
 		}
@@ -185,8 +189,8 @@ func scheduleEdit(args map[string]string) (scheduler.TaskEdit, error) {
 		edit.IntervalSec = &sec
 	}
 	if v := strings.TrimSpace(args["timeout_sec"]); v != "" {
-		var n int
-		if _, err := fmt.Sscan(v, &n); err != nil || n < 1 || n > 604800 {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 604800 {
 			return scheduler.TaskEdit{}, fmt.Errorf("timeout_sec must be 1..604800")
 		}
 		edit.TimeoutSec = &n

@@ -1,7 +1,10 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
-[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+# CREATE_NO_WINDOW has redirected pipes but may have no console code page.
+$utf8 = [Text.UTF8Encoding]::new($false)
+$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8)
+$writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), $utf8)
+$writer.AutoFlush = $true
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
@@ -11,6 +14,15 @@ using System.Runtime.InteropServices;
 public static class DesktopNative {
  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+ public static string AppID(IntPtr window) {
+  uint pid;
+  if(GetWindowThreadProcessId(window, out pid)==0 || pid==0) return "";
+  string name="";
+  try { using(var p=System.Diagnostics.Process.GetProcessById((int)pid)) name=p.ProcessName; }
+  catch(System.ComponentModel.Win32Exception) {} catch(ArgumentException) {} catch(InvalidOperationException) {}
+  return name+":pid:"+pid;
+ }
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder text, int max);
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
@@ -131,7 +143,7 @@ function Resolve-UIATarget($r, [IntPtr]$handle) {
   if ($null -eq $node) { throw 'Element changed; observe/query again' }
  }
  $record=Get-UIARecord $node ([string]$r.element_path) 0
- if ($record.role -ne $r.expect_role -or $record.name -cne $r.expect_name -or $record.identity -cne $r.expect_identity -or $record.value -cne [string]$r.expect_value) { throw 'Element identity/value changed; observe/query again' }
+ if ($record.role -ne $r.expect_role -or $record.name -cne [string]$r.expect_name -or $record.identity -cne $r.expect_identity -or $record.value -cne [string]$r.expect_value) { throw 'Element identity/value changed; observe/query again' }
  if (-not $record.enabled -or $record.secure) { throw 'Element disabled or authentication requires user' }
  $actual=@($record.x,$record.y,$record.w,$record.h)
  for ($i=0;$i -lt 4;$i++) { if ($actual[$i] -ne $r.expect_frame[$i]) { throw 'Element geometry changed; observe/query again' } }
@@ -149,16 +161,17 @@ function Assert-Cursor([int]$x,[int]$y) {
 function Invoke-Desktop($r) {
  $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
  $handle = [DesktopNative]::GetForegroundWindow()
- $title = New-Object System.Text.StringBuilder 512
- [void][DesktopNative]::GetWindowText($handle,$title,512)
  $inputDesktop = [DesktopNative]::OpenInputDesktop(0,$false,0x0100)
  $ready = [Environment]::UserInteractive -and $handle -ne [IntPtr]::Zero -and $inputDesktop -ne [IntPtr]::Zero
  if ($inputDesktop -ne [IntPtr]::Zero) {[void][DesktopNative]::CloseDesktop($inputDesktop)}
  if ($r.action -eq 'status') {
-  return @{driver='windows-sendinput';ready=$ready;reason=$(if($ready){''}else{'No unlocked interactive desktop. Service/session-0, locked RDP and secure UAC desktop are not supported.'});x=$bounds.X;y=$bounds.Y;width=$bounds.Width;height=$bounds.Height;foreground=($handle.ToInt64().ToString()+':'+$title.ToString());window_id=$handle.ToInt64().ToString();surface='primary display'}
+  $title = New-Object System.Text.StringBuilder 512
+  [void][DesktopNative]::GetWindowText($handle,$title,512)
+  return @{driver='windows-sendinput';ready=$ready;reason=$(if($ready){''}else{'No unlocked interactive desktop. Service/session-0, locked RDP and secure UAC desktop are not supported.'});x=$bounds.X;y=$bounds.Y;width=$bounds.Width;height=$bounds.Height;foreground=($handle.ToInt64().ToString()+':'+$title.ToString());app_id=[DesktopNative]::AppID($handle);window_id=$handle.ToInt64().ToString();surface='primary display'}
  }
  if (-not $ready) {throw 'Interactive desktop unavailable'}
  if ($r.action -ne 'release' -and $r.expect_window_id -and $handle.ToInt64().ToString() -ne $r.expect_window_id) { throw 'Foreground window changed; observe/query again' }
+ if ($r.expect_app_id -and [DesktopNative]::AppID($handle) -ne $r.expect_app_id) { throw 'Foreground application changed; observe/query again' }
  switch ($r.action) {
   'elements' { return Get-UIAElements $r $handle $bounds }
   'query' { return Get-UIAElements $r $handle $bounds }
@@ -219,11 +232,10 @@ function Invoke-Desktop($r) {
  return $null
 }
 # Persistent serve mode: one process, one Add-Type, many newline-delimited
-# requests. DeepSentry falls back to a fresh single-shot process if this stream
-# ever breaks, so a serve-mode failure never blocks desktop control.
-if ($env:DEEPSENTRY_DESKTOP_SERVE) {
+# requests. Only repeatable operations may be retried after a lost reply.
+if ($script:serveDesktop) {
  while ($true) {
-  $line = [Console]::In.ReadLine()
+  $line = $reader.ReadLine()
   if ($null -eq $line) { break }
   $line = $line.Trim()
   if ($line -eq '') { continue }
@@ -234,16 +246,19 @@ if ($env:DEEPSENTRY_DESKTOP_SERVE) {
   } catch {
    $json = @{ ok = $false; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress -Depth 6
   }
-  [Console]::Out.WriteLine($json)
-  [Console]::Out.Flush()
+  $writer.WriteLine($json)
+  # Drop content references while idle between requests.
+  $req = $data = $json = $line = $null
  }
  exit 0
 }
 try {
- $r = [Console]::In.ReadToEnd() | ConvertFrom-Json
+ $r = $reader.ReadToEnd() | ConvertFrom-Json
  $data = Invoke-Desktop $r
- if ($null -ne $data) { $data | ConvertTo-Json -Compress }
+ if ($null -ne $data) { $writer.WriteLine(($data | ConvertTo-Json -Compress -Depth 6)) }
 } catch {
- [Console]::Error.WriteLine([string]$_.Exception.Message)
+ $stderr = [IO.StreamWriter]::new([Console]::OpenStandardError(), $utf8)
+ $stderr.WriteLine([string]$_.Exception.Message)
+ $stderr.Flush()
  exit 1
 }

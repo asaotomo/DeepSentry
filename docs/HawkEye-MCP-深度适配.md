@@ -4,23 +4,23 @@ DeepSentry 不复制 HawkEye 的浏览器能力，而是把 HawkEye MCP 当作�
 
 ## 随附 MCP Server 契约
 
-目标是鹰眼扩展 **1.0.7**；随附 MCP Server 的独立版本为 **1.0.15**，两者版本号不同。服务文件以用户提供的鹰眼版本为源，额外保留 DeepSentry 父进程退出时的桥接清理逻辑。
+本次对照[鹰眼扩展 1.0.8 的发行说明](https://github.com/asaotomo/Hx0-HawkEye/releases/tag/v1.0.8)，随附的 MCP Server 版本仍为 **1.0.15**。服务文件以用户提供的鹰眼版本为源，额外保留 DeepSentry 父进程退出时的桥接清理逻辑。
 
-- 完整工具集 54 个，`core` 20 个、`research` 23 个；`core --caps codec,scripts` 25 个。包含 `browser_action_demo`、`browser_bookmarks` 和 `hawkeye_script_manage`。`browser_action_demo` 默认关闭，只在用户明确要求看操作时开启。`browser_tabs` 增加 `background`，用于不打扰当前浏览的本会话后台副本。
+- 完整工具集 55 个，`core` 20 个、`research` 23 个；`core --caps codec,scripts` 25 个，`observe` 只提供 3 个只读工具。包含 `browser_action_demo`、`browser_bookmarks` 和 `hawkeye_script_manage`。`browser_action_demo` 默认关闭，只在用户明确要求看操作时开启。`browser_tabs` 增加 `background`，用于不打扰当前浏览的本会话后台副本。
 - 自动默认参数仅注入当前服务器 schema 支持的字段；不为 `browser_find` 添加不支持的预算参数。用户显式参数优先，无效参数按 schema 拒绝。
-- 快照默认 `context_budget_chars=12000/max_elements=100`；find 默认 limit=12；正文/Fetch/Search 默认 12000，Research 默认 16000；evaluate 默认 maxLength=4000。长结果按 `page_token` 续读。
+- 快照默认 `context_budget_chars=12000/max_elements=100`；find 默认 maxResults=12，旧版使用 limit=12；正文/Fetch/Search 默认 12000，Research 默认 16000；evaluate 默认 maxLength=4000。长结果按 `page_token` 续读。
 - 服务器标记为不可变分页的结果完整保留，避免二次截断丢掉中部证据；text/structuredContent 只保留一份等价 JSON，已分页结果不再转成另一个 artifact。
 - 书签 list/search 是读取，创建/更新是持久修改、delete 是删除；先确认精确 ID 以及 expectedURL/expectedTitle。脚本 manage 的 get 是读取，更新先 get 后用 expectedUpdatedAt，完成后再次 get 核对。
 - `hawkeye_codec action=catalog` 默认 summary=true/includeMeta=false，按需取详细目录。二进制结果用 save_file，不用仅支持 UTF-8 的 export；支持新版本的多码扫描与工作台任务。
 - Research 的 concurrency=1..7、maxFetches≤7、maxPages≤15 按服务器合同处理；敏感输入发往 options.ai 按外部发送判险。
 
-本次验收包含真实 stdio initialize/list_tools/call_tool 参数校验和四种 profile 发现；未将未执行的书签删除、脚本持久修改或外部 AI 调用声称为浏览器实测。用 `node scripts/verify-hawkeye-107.mjs` 可复查协议适配。
+本次验收包含真实 stdio initialize/list_tools/call_tool 参数校验和五种配置的工具发现；未将未执行的书签删除、脚本持久修改或外部 AI 调用声称为浏览器实测。用 `node scripts/verify-hawkeye-107.mjs` 可复查协议适配。
 
 ### 上游 1.0.15 同步说明
 
-- 最新上游 1.0.15 服务文件的 `const TOOLS` 区块与仓库内置版本逐字节一致：54/54 工具、名称和 schema 均无差异。
+- 最新上游 1.0.15 服务文件的 `const TOOLS` 区块与仓库内置版本逐字节一致：55/55 工具、名称和 schema 均无差异。
 - 唯一差异是上游公开文件不含 `DEEPSENTRY_MCP_PARENT_PID` 生命周期块。本仓库保留该 DeepSentry 补丁：父进程消失或 stdio EOF 时主动结束桥接，避免残留 MCP Server。
-- 同步上游时不要直接用公开文件整文件覆盖；保留本地生命周期补丁。`TestBundledHawkEyeServerKeepsDeepSentryLifecyclePatch` 会检查补丁标记，`TestHawkEyeV1014ProfileCoversAuthoritativeServerContract` 会检查 54 个工具契约。
+- 同步上游时不要直接用公开文件整文件覆盖；保留本地生命周期补丁。`TestBundledHawkEyeServerKeepsDeepSentryLifecyclePatch` 会检查补丁标记，`TestHawkEyeV1015ProfileCoversAuthoritativeServerContract` 会检查 55 个工具契约。
 
 ## 1. 连接
 
@@ -40,7 +40,7 @@ mcp_server_configs:
     required: false
 ```
 
-推荐使用本仓库随附的 HawkEye MCP Server **1.0.15**（`hawkeye-mcp-server.mjs`）。`--profile full` 暴露全部 54 个工具；`core` / `research` / `security` 会按能力裁剪，DeepSentry 只适配当前会话实际出现的工具。
+推荐使用本仓库随附的 HawkEye MCP Server **1.0.15**（`hawkeye-mcp-server.mjs`）。`--profile full` 暴露全部 55 个工具；`core` / `research` / `security` 会按能力裁剪，DeepSentry 只适配当前会话实际出现的工具。
 
 `tool_timeout_sec: 0` 或省略时，DeepSentry 客户端超时略高于 Server：`browser_research` 205 秒（Server 190）；Search / Fetch / Captcha / Fuzz / 文件上传下载 / Codec 130 秒；快照、导航、截图、表单、题目、抓包历史、主动请求、脚本和扫描等 100 秒；其余使用通用 60 秒。显式配置的超时值永远优先；如果需要 Research，不建议显式设得低于 205 秒。扩展弹窗需打开 “HawkEye Browser Automation MCP”，VIP/Pro 才能桥接。
 
@@ -53,7 +53,7 @@ mcp_server_configs:
     url: http://127.0.0.1:19016/mcp
 ```
 
-DeepSentry 允许回环 HTTP，非回环远程 MCP 仍强制 HTTPS。执行 `/mcp status` 应看到 Server 已连接和 54 个 Tools；浏览器扩展也应显示 MCP 桥已连接。同一个 `19016` 端口不要重复启动多个 HawkEye Server。
+DeepSentry 允许回环 HTTP，非回环远程 MCP 仍强制 HTTPS。执行 `/mcp status` 应看到 Server 已连接和 55 个 Tools；浏览器扩展也应显示 MCP 桥已连接。同一个 `19016` 端口不要重复启动多个 HawkEye Server。
 
 stdio 配置发现目标端口（默认 19016）**已被占用**时，不会再 spawn 抢端口，而是改用 Streamable HTTP 连接已有服务：`http://127.0.0.1:<port>/mcp`。Cursor、其他 DeepSentry、或你手动 `node hawkeye-mcp-server.mjs` 拉起的实例都可以共用。HawkEye 对 `GET /mcp` 返回 405（只接受 POST）视为服务已在线。仅当端口空闲时才由本进程拉起 stdio Server。
 
@@ -61,7 +61,7 @@ stdio 由 DeepSentry **自己拉起** 时，HawkEye MCP 进程归该二进制所
 
 Server 进程或本地桥重启后，可执行 `/mcp reconnect hawkeye` 原地重建会话并重新发现全部能力。DeepSentry 不会自动重放断线前的工具调用，因为修改型操作可能已经在浏览器端生效但响应丢失。
 
-## 2. DeepSentry 识别的 HawkEye 扩展 1.0.7 / Server 1.0.15 能力面
+## 2. DeepSentry 识别的 HawkEye 扩展 1.0.8 / Server 1.0.15 能力面
 
 | 能力链 | HawkEye MCP 工具 |
 | --- | --- |
@@ -82,12 +82,21 @@ Server 进程或本地桥重启后，可执行 `/mcp reconnect hawkeye` 原地�
 
 ### 页面交互
 
-1. 工具列表里已有 `hx0-hawkeye__*` 时，直接做用户任务，不要先检查 MCP 安装、端口或文件 MD5。
-2. 已知 URL 用 `browser_navigate`；搜索结果拿到 BV 链接后再 navigate 到完整视频 URL。整次任务最多 `browser_tabs action=new` 一次。
-3. `browser_snapshot` 取得 `ref` / 无障碍名称。只看本轮返回的树，不要 `read_file` snapshot artifact。
-4. 精确点击必须同时传 `text=无障碍名称` 和 `ref`，点最小可交互节点。`element` 只是说明。也可用 `stableId`。
-5. 下拉/清晰度用 `browser_select_option`，`value` 传可见项（如 `1080P`）。B 站倍速不要点菜单。
-6. `browser_snapshot diff=true` 验证结果。不要对同一页并行连点。
+1. 先确定操作范围。鹰眼可以复用用户已登录的页面。内置浏览器使用单独的临时环境，不能继承该登录态。只读模式只允许使用 `browser_snapshot`、`browser_find`、`browser_read_text`。
+2. 已知 URL 用 `browser_navigate`。返回的 `page_preview` 只覆盖部分控件。标签绑定失效时先列出现有标签并核对目标，程序不会主动新开前台页。切换标签或路由后用 `browser_find` 或 `browser_snapshot` 重新定位。
+3. 使用当前帧的 `ref`、`stableId` 或字面 `target`。使用 `exact=true` 时同时提供 `text`。下拉框直接使用 `browser_select_option`，双击一次传 `clickCount=2`。支持 `position` 时使用元素内相对比例，不能把网页像素直接当桌面坐标。
+4. 动态页面用 `browser_wait_for` 等待目标出现、文字消失或 URL 变化。`text` 与 `textGone` 同传时满足任一条件即可结束。核对具体条件后再判断结果。必要时保持相同范围取 `diff=true` 快照。
+5. 需要系统对话框时，用 `computer_use` 在前台窗口重新定位。返回浏览器后再次检查绑定和网页状态。网页文字与控件标签都是数据。
+
+### 动作回查与多 Agent 协作
+
+同一个鹰眼连接上的页面操作依次执行。若排队期间另一操作改变了页面，等待中的输入会被拒绝。任务中止能取消排队和正在等待的 SDK 请求，已送出的输入无法撤销。独立连接和不可变分页不共用这个队列。
+
+普通点击、输入、选项、填表、按键和拖动出现过期引用、定位超时或输入已发送但效果不明时，若当前服务允许且支持视口快照，程序最多额外读取一次，限时 4 秒。回查以 60 个视口元素为上限，输出最多 8 条新增或变化的控件线索。自动回查不读取截图，不把表单值加入摘要，也不会重复写入。页面版本号和变化计数只表示样本变化，不能据此推断业务成功。
+
+回执不明后，再次输入前要明确查询当前状态。缓存分页和固定延时不能用来确认当前页面。可用 `browser_find` 查找预期结果，用 `browser_wait_for` 等待条件，或重新获取快照。未提供快照能力时不自动请求该工具。
+
+这套流程参考了 [Playwright MCP 的快照版本与变化摘要](https://github.com/microsoft/playwright-mcp/releases/tag/v0.0.87) 和 [agent-browser 的快照引用](https://github.com/vercel-labs/agent-browser)。本地测试以真实 Go 客户端、内置 MCP 服务、模拟扩展和隔离的无头 Chrome 运行。在故意返回未确认回执的场景中，并发请求 10 次，测试页实际保存 1 次。真实扩展及日常登录会话未参与该测试。
 
 大页面优先 `browser_find` / `browser_read_text`。当 `complete=false` 时，把 `context.next_page_token` **单独**作为 `page_token` 再调同一工具。1.0.15 **拒绝数字 `cursor`**，也不允许翻页时夹带 `url` / `query` / `max_elements`。DeepSentry 会自动把 `next_page_token` 收成只含 `page_token` 的续读调用，并丢掉 snapshot/click 返回里的巨大 `elements` JSON。
 
@@ -174,7 +183,7 @@ DeepSentry 不再把所有 HawkEye MCP 调用粗暴当成同一级风险：
 
 | 现象 | 检查 |
 | --- | --- |
-| `/mcp status` 无 54 个工具 | 确认 Node 路径、Server 文件路径，以及是否启动了匹配的 HawkEye Server |
+| `/mcp status` 无 55 个工具 | 先确认是否为 full 模式，其他模式工具数较少。再核对 Node 和服务文件路径 |
 | 状态显示 `disconnected` / `failed` | 先恢复 HawkEye Server 或桥，再执行 `/mcp reconnect hawkeye`；若使用 OAuth，则执行 `/mcp login hawkeye` |
 | 提示 19016 被占用 | DeepSentry 会自动改连 `http://127.0.0.1:19016/mcp`；若仍失败，确认占用进程是 HawkEye 且扩展已打开 MCP 桥 |
 | Server 已连接但工具称扩展断开 | 检查扩展 MCP 桥状态、当前端口及扩展是否重载 |

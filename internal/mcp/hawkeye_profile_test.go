@@ -18,9 +18,9 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestHawkEyeV1014ProfileCoversAuthoritativeServerContract(t *testing.T) {
-	if got := len(HawkEyeKnownToolNames()); got != 54 {
-		t.Fatalf("HawkEye extension 1.0.7 / server 1.0.15 tool count=%d, want 54", got)
+func TestHawkEyeV1015ProfileCoversAuthoritativeServerContract(t *testing.T) {
+	if got := len(HawkEyeKnownToolNames()); got != 55 {
+		t.Fatalf("HawkEye extension 1.0.8 / server 1.0.15 tool count=%d, want 55", got)
 	}
 	sourcePath := ""
 	for _, candidate := range []string{
@@ -41,7 +41,7 @@ func TestHawkEyeV1014ProfileCoversAuthoritativeServerContract(t *testing.T) {
 	}
 	source := string(raw)
 	if !strings.Contains(source, "const SERVER_VERSION = '1.0.15'") {
-		t.Fatalf("expected HawkEye server 1.0.15 for extension 1.0.7, got %s", sourcePath)
+		t.Fatalf("expected HawkEye server 1.0.15 for extension 1.0.8, got %s", sourcePath)
 	}
 	start := strings.Index(source, "const TOOLS = [")
 	if start < 0 {
@@ -52,7 +52,7 @@ func TestHawkEyeV1014ProfileCoversAuthoritativeServerContract(t *testing.T) {
 		t.Fatal("HawkEye const TOOLS contract end not found")
 	}
 	toolBlock := source[start : start+end]
-	re := regexp.MustCompile(`(?m)^\s*name:\s*['\"]([^'\"]+)['\"]`)
+	re := regexp.MustCompile(`(?m)^\s*(?:name|"name"|'name'):\s*['\"]([^'\"]+)['\"]`)
 	matches := re.FindAllStringSubmatch(toolBlock, -1)
 	actual := make([]string, 0, len(matches))
 	for _, match := range matches {
@@ -71,7 +71,7 @@ func TestHawkEyeV1014ProfileCoversAuthoritativeServerContract(t *testing.T) {
 		"browser_bookmarks", "hawkeye_script_manage", "expectedUpdatedAt", "concurrency", "includeMeta", "save_file", "page_scan",
 	} {
 		if !strings.Contains(source, fragment) {
-			t.Fatalf("authoritative HawkEye 1.0.12 contract lost critical field/tool %q", fragment)
+			t.Fatalf("authoritative HawkEye 1.0.15 contract lost critical field/tool %q", fragment)
 		}
 	}
 }

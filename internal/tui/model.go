@@ -106,7 +106,7 @@ const (
 
 var slashCommands = []slashCommand{
 	{Name: "help", Description: "显示快捷键和斜杠命令"},
-	{Name: "settings", Description: "用一句话调整脱敏、终端、主模型及其能力设置"},
+	{Name: "settings", Description: "用中文查询、预览或修改配置，支持一次调整多项"},
 	{Name: "new", Description: "开启全新任务/会话；可直接 /new 任务"},
 	{Name: "restart", Description: "新建对话；连接用 /mode 热切换"},
 	{Name: "mode", Description: "热切换本地/SSH/SFTP/Telnet/FTP/Fleet/Console；/mode reload 加载已保存连接"},
@@ -119,7 +119,7 @@ var slashCommands = []slashCommand{
 	{Name: "thinking", Description: "DeepSeek 思考模式/强度/预算：/thinking on|off|low|high|max|budget 96k|status"},
 	{Name: "copy", Description: "复制原始命令；/copy code 复制最新报告代码块，无边框和折行"},
 	{Name: "context", Description: "显示最近请求的上下文组成与历史预算（本地估算，不调用模型）"},
-	{Name: "model", Description: "显示当前模型；/model list 查询主模型账号的实时目录"},
+	{Name: "model", Description: "list 账号目录 · presets [服务商] 内置候选 · use <ID> 保存主模型"},
 	{Name: "media", Description: "用一句话查询模型，或处理播客、图片、网页和音频。用法 /media <需求>"},
 	{Name: "image", Description: "附加图片：/image [路径]；省略路径读取剪贴板"},
 	{Name: "compact", Description: "折叠长输出和思考块，保留完整会话历史"},
@@ -196,6 +196,7 @@ type AgentModel struct {
 
 	title, statusLine string
 	currentTarget     string
+	taskStatus        taskStatus
 	maxSteps          int
 
 	lines                  []logLine
@@ -233,6 +234,7 @@ type AgentModel struct {
 	settingsID             uint64
 	settingsCancel         context.CancelFunc
 	settingsRequest        string
+	settingsClarifying     bool
 	settingsAttempts       int
 	modeID                 uint64
 	modeCancel             context.CancelFunc
@@ -803,6 +805,7 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case agentStartMsg:
+		m.taskStatus = taskStatus{started: time.Now()}
 		m.done = false
 		m.running = true
 		m.sessionLive = true
@@ -895,7 +898,7 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.finishOperatorWork(operatorWorkMsg{id: m.operatorWorkID, result: "已取消" + m.operatorWorkLabel + "。"})
 			return m, nil
 		}
-		if key == "esc" && m.settingsCancel != nil && !m.running && m.pendingAsk == nil && m.pendingConfirm == nil {
+		if key == "esc" && (m.settingsCancel != nil || m.settingsClarifying) && !m.running && m.pendingAsk == nil && m.pendingConfirm == nil {
 			m.cancelOperatorSetting()
 			return m, nil
 		}
@@ -903,11 +906,17 @@ func (m AgentModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			text := strings.TrimSpace(m.currentInputValue())
 			if strings.HasPrefix(text, "/") {
 				command, arg := splitSlashCommand(text)
-				if command == "model" && strings.EqualFold(arg, "list") {
+				if command == "model" && arg != "" && !m.hasPasteBlocks() {
 					cmd := m.handleSlashCommand(text)
 					return m, cmd
 				}
 				switch command {
+				case "status", "context", "help", "cost", "compact", "config", "schedule", "model":
+					local := arg == "" || command == "schedule" && (arg == "list" || strings.HasPrefix(arg, "show "))
+					if m.running && local && !m.hasPasteBlocks() && len(m.draftImages) == 0 {
+						cmd := m.handleSlashCommand(text)
+						return m, cmd
+					}
 				case "settings", "console", "media", "ask", "mode":
 					cmd := m.handleSlashCommand(text)
 					return m, cmd
@@ -1474,15 +1483,15 @@ func slashCommandNames() string {
 
 func splitSlashCommand(text string) (string, string) {
 	text = strings.TrimSpace(strings.TrimPrefix(text, "/"))
-	if text == "" {
-		return "", ""
+	name, arg := text, ""
+	if i := strings.IndexFunc(text, unicode.IsSpace); i >= 0 {
+		name, arg = text[:i], strings.TrimSpace(text[i:])
 	}
-	for i, r := range text {
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
-			return strings.ToLower(strings.TrimSpace(text[:i])), strings.TrimSpace(text[i:])
-		}
+	name = strings.ToLower(name)
+	if name == "setting" || name == "设置" {
+		name = "settings"
 	}
-	return strings.ToLower(text), ""
+	return name, arg
 }
 
 func (m AgentModel) slashQuery() (string, bool) {
@@ -1574,6 +1583,9 @@ func (m *AgentModel) trySubmit() tea.Cmd {
 		m.recalcLayout()
 		m.refreshViewport()
 		return nil
+	}
+	if m.settingsClarifying {
+		return m.answerSettingsQuestion(text)
 	}
 	return m.submitAgentInput()
 }
@@ -1698,6 +1710,11 @@ func (m *AgentModel) recallInputHistory(delta int) {
 
 func (m *AgentModel) handleSlashCommand(text string) tea.Cmd {
 	cmd, arg := splitSlashCommand(text)
+	if cmd == "model" && len(m.draftImages) > 0 {
+		m.appendLine("info", "请先移除图片再提交 /model 命令。", "model")
+		m.refreshViewport()
+		return nil
+	}
 	if m.hasPasteBlocks() {
 		prefix := m.draftParts[0]
 		typed, _ := splitSlashCommand(strings.TrimSpace(prefix.text))
@@ -1714,6 +1731,9 @@ func (m *AgentModel) handleSlashCommand(text string) tea.Cmd {
 	defer func() {
 		if strings.TrimSpace(m.currentInputValue()) != "" {
 			return
+		}
+		if cmd == "settings" {
+			text = security.RedactSensitiveText(text)
 		}
 		m.appendSubmittedUserLine(text, false, "", nil)
 		last := len(m.lines) - 1
@@ -1733,8 +1753,16 @@ func (m *AgentModel) handleSlashCommand(text string) tea.Cmd {
 		m.recalcLayout()
 		m.refreshViewport()
 	}()
-	if cmd == "model" && strings.EqualFold(arg, "list") {
-		return m.requestModelCatalog()
+	if m.settingsClarifying {
+		m.settingsRequest, m.settingsClarifying = "", false
+	}
+	if cmd == "model" {
+		if strings.EqualFold(arg, "list") {
+			return m.requestModelCatalog()
+		}
+		if op, id := splitSlashCommand(arg); op == "use" && id != "" && !strings.HasPrefix(arg, "/") {
+			return m.startOperatorSetting(id, true)
+		}
 	}
 	switch cmd {
 	case "mode":
@@ -1782,8 +1810,7 @@ func (m *AgentModel) handleSlashCommand(text string) tea.Cmd {
 		}
 		return newSession
 	case cmd == "status":
-		target := m.statusContextText()
-		m.appendLine("info", fmt.Sprintf("状态: running=%v step=%d/%d target=%s connection=%s · %s", m.running, m.currentStep, m.maxSteps, target, m.statusLine, m.sessionStatsText(false)), "status")
+		m.appendLine("info", m.taskStatusText(time.Now()), "status")
 	case cmd == "cost":
 		m.appendLine("info", m.sessionStatsText(true), "cost")
 	case cmd == "balance":
@@ -1805,7 +1832,7 @@ func (m *AgentModel) handleSlashCommand(text string) tea.Cmd {
 	case cmd == "context":
 		m.appendLine("info", m.contextStatsText(), "context")
 	case cmd == "model":
-		m.appendLine("info", "模型: "+m.title, "model")
+		m.showModelInfo(arg)
 	case cmd == "compact":
 		m.appendLine("info", "已折叠最近的长输出/思考块；完整上下文仍保留在会话历史中。", "compact")
 		for i := range m.lines {
@@ -2064,6 +2091,7 @@ func (m *AgentModel) resumeSessionSlash(arg string) tea.Cmd {
 	m.copyToast = ""
 	m.tokenUsage = tokenStats{}
 	m.contextUsage = nil
+	m.taskStatus = taskStatus{}
 	m.trimmedLines = 0
 	m.startupInfo.SessionID = sessionID
 	m.startupInfo.AwaitGoal = false
@@ -2876,6 +2904,7 @@ func (m *AgentModel) startNewSession(goal string) tea.Cmd {
 	m.copyToast = ""
 	m.tokenUsage = tokenStats{}
 	m.contextUsage = nil
+	m.taskStatus = taskStatus{}
 	m.trimmedLines = 0
 	m.startupInfo.SessionID = sessionID
 	m.startupInfo.AwaitGoal = !hasGoal
@@ -3450,6 +3479,7 @@ func (m *AgentModel) commandOutputGroupStats(group int) (lines, chars int, first
 }
 
 func (m *AgentModel) applyEvent(e harness.UIEvent) {
+	m.taskStatus.record(e, time.Now())
 	switch e.Kind {
 	case harness.EventPrivacy:
 		m.appendLine("privacy", e.Message, "")
@@ -3540,7 +3570,12 @@ func (m *AgentModel) applyEvent(e harness.UIEvent) {
 		m.noteCopyCommand(action)
 	case harness.EventSubAgentResult:
 		m.noteTarget(e)
-		m.appendLine("subagent_result", truncateLines(e.Detail, 3), e.Detail)
+		detail := e.Detail
+		if e.Message != "" {
+			status := map[string]string{"done": "完成", "failed": "失败", "incomplete": "未完成"}[e.Status]
+			detail = strings.TrimSpace(e.Message+" "+status) + "\n" + detail
+		}
+		m.appendLine("subagent_result", truncateLines(detail, 4), detail)
 	case harness.EventTargetStatus:
 		m.noteTarget(e)
 		status := e.Status
@@ -3560,7 +3595,13 @@ func (m *AgentModel) applyEvent(e harness.UIEvent) {
 		}
 	case harness.EventCommandOutput:
 		m.appendCommandOutput(e.Message)
-	case harness.EventError, harness.EventCheckpoint:
+	case harness.EventCheckpoint:
+		kind := "error"
+		if e.Status == "saved" {
+			kind = "info"
+		}
+		m.appendLine(kind, e.Message, e.Message)
+	case harness.EventError:
 		m.appendLine("error", e.Message, e.Message)
 	case harness.EventAwaitUser:
 		prompt := e.Message
@@ -4654,8 +4695,14 @@ func (m AgentModel) footerHelpText() string {
 }
 
 func (m AgentModel) inputHintText() string {
+	if m.settingsClarifying {
+		return "> 补充设置 · Enter 提交 · Esc 取消"
+	}
 	if m.consoleAuth != nil {
 		return "> Console 登录信息仅发送给设备 · Enter 提交 / Esc 取消"
+	}
+	if m.running && m.pendingAsk == nil {
+		return "> /status 看进度 · /context 看用量 · Esc 停止"
 	}
 	if m.awaitGoal {
 		return "> 直接描述任务或想改的设置，Enter 发送"

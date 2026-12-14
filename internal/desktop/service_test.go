@@ -110,6 +110,43 @@ func observe(t *testing.T, s *Service) *Observation {
 func clickArgs(o *Observation) map[string]string {
 	return map[string]string{"action": "click", "x": "100", "y": "50", "observation_id": o.ID, "action_id": "test-click-1"}
 }
+
+func TestSelfCheckDoesNotSendInputOrKeepScreenshot(t *testing.T) {
+	for _, captureErr := range []error{nil, errors.New("capture unavailable")} {
+		s, b := fixture(t)
+		var path string
+		b.captureHook = func(name string) { path = name }
+		b.captureError = captureErr
+		b.elementsHook = func() { t.Fatal("diagnostic inspected accessibility elements") }
+		r := s.SelfCheck(t.Context())
+		if r.OK != (captureErr == nil) || r.State == nil || b.released || b.calls != 0 {
+			t.Fatalf("unexpected self-check or input: %+v, released=%v, calls=%d", r, b.released, b.calls)
+		}
+		if _, err := os.Stat(path); path == "" || !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected a capture attempt and cleanup: %q, %v", path, err)
+		}
+		if s.lockFile != nil || s.owner != "" || s.observation != nil {
+			t.Fatal("diagnostic left an active session")
+		}
+	}
+}
+
+func TestSelfCheckPreservesActiveSession(t *testing.T) {
+	s, b := fixture(t)
+	obs := observe(t, s)
+	b.captureHook = func(string) { t.Fatal("diagnostic took over an active session") }
+	if r := s.SelfCheck(t.Context()); r.OK || b.released || s.lockFile == nil || s.observation != obs || s.owner != "test-session" {
+		t.Fatalf("active session disrupted: %+v", r)
+	}
+}
+
+func TestDriverStatusHonorsDisabledDesktop(t *testing.T) {
+	t.Setenv("DEEPSENTRY_COMPUTER_USE_DISABLED", "1")
+	if _, err := DriverStatus(t.Context()); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("operator override ignored: %v", err)
+	}
+}
+
 func TestBrowserAndTradingAppsAcceptDesktopInput(t *testing.T) {
 	s, b := fixture(t)
 	b.state.Foreground = "42:Safari"
@@ -162,6 +199,7 @@ func TestBrowserAndTradingAppsAcceptDesktopInput(t *testing.T) {
 
 func TestObserveClickMappingAndDedup(t *testing.T) {
 	s, b := fixture(t)
+	b.elements = namedElements()
 	o := observe(t, s)
 	a := clickArgs(o)
 	r := s.Call(context.Background(), "test-session", a)
@@ -171,6 +209,10 @@ func TestObserveClickMappingAndDedup(t *testing.T) {
 	if b.last.X != -50 || b.last.Y != 35 {
 		t.Fatalf("retina/negative origin mapping failed: %#v", b.last)
 	}
+	entry := s.seen["test-session\x00test-click-1"]
+	if entry.result.Observation != nil || entry.observationID != r.Observation.ID {
+		t.Fatal("receipt should retain only the observation ID, not its element tree")
+	}
 	repeat := s.Call(context.Background(), "test-session", a)
 	if repeat.Observation.ID != r.Observation.ID || b.calls != 1 {
 		t.Fatal("uncertain retry replayed input")
@@ -178,6 +220,53 @@ func TestObserveClickMappingAndDedup(t *testing.T) {
 	a["x"] = "99"
 	if got := s.Call(context.Background(), "test-session", a); got.Category != "id_conflict" {
 		t.Fatalf("id reuse accepted: %#v", got)
+	}
+}
+
+func TestLossOfDesktopRevokesObservation(t *testing.T) {
+	s, b := fixture(t)
+	args := clickArgs(observe(t, s))
+	b.state.Ready = false
+	b.state.Reason = "locked"
+	if got := s.Call(context.Background(), "test-session", args); got.Category != "unavailable" {
+		t.Fatalf("locked desktop returned %+v", got)
+	}
+	b.state.Ready, b.state.Reason = true, ""
+	if got := s.Call(context.Background(), "test-session", args); got.Category != "stale_observation" || b.calls != 0 {
+		t.Fatalf("unlocked desktop accepted old input: %+v", got)
+	}
+}
+
+func TestDesktopStatusInvalidatesOldFrameAcrossAppSwitch(t *testing.T) {
+	for _, action := range []string{"status", "apps"} {
+		t.Run(action, func(t *testing.T) {
+			s, b := fixture(t)
+			args := clickArgs(observe(t, s))
+			original := b.state
+			if action == "apps" {
+				b.state.Foreground = "window-2"
+			} else {
+				b.state.Ready = false
+			}
+			got := s.Call(t.Context(), "test-session", map[string]string{"action": action})
+			if !got.OK || got.State == nil {
+				t.Fatalf("status failed: %+v", got)
+			}
+			b.state = original
+			if got := s.Call(t.Context(), "test-session", args); got.Category != "stale_observation" || b.calls != 0 {
+				t.Fatalf("old observation accepted after %s: %+v", action, got)
+			}
+		})
+	}
+}
+
+func TestCancelledObservationDoesNotIssueTargets(t *testing.T) {
+	s, b := fixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b.elementsHook = cancel
+	if got := s.Call(ctx, "test-session", map[string]string{"action": "observe"}); got.Category != "cancelled" || s.observation != nil || s.lockFile != nil {
+		t.Fatalf("cancelled refresh retained a frame or lock: %+v", got)
 	}
 }
 

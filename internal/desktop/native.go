@@ -81,32 +81,13 @@ func decodePowerShellXMLText(text string) string {
 	return replacer.Replace(text)
 }
 
-func helperPath() (string, error) {
-	if p := os.Getenv("DEEPSENTRY_COMPUTER_HELPER"); p != "" {
-		if !filepath.IsAbs(p) {
-			return "", fmt.Errorf("DEEPSENTRY_COMPUTER_HELPER must be an absolute path")
-		}
-		return p, nil
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	for _, p := range []string{filepath.Join(filepath.Dir(exe), "computer-use-helper"), filepath.Join(filepath.Dir(exe), "bin", "computer-use-helper")} {
-		if st, e := os.Stat(p); e == nil && !st.IsDir() {
-			return filepath.Abs(p)
-		}
-	}
-	return "", fmt.Errorf("macOS helper missing: place the signed computer-use-helper next to DeepSentry (source builds: scripts/build-computer-helper.sh)")
-}
 func (nativeBackend) helper(ctx context.Context, r Request) ([]byte, error) {
-	input, _ := json.Marshal(r)
+	input, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
 	if runtime.GOOS == "darwin" {
-		p, err := helperPath()
-		if err != nil {
-			return nil, err
-		}
-		return command(ctx, input, p)
+		return runDarwinDesktop(ctx, input)
 	}
 	if runtime.GOOS == "windows" {
 		idempotent := r.Action == "status" || r.Action == "capture" || r.Action == "elements" || r.Action == "query"
@@ -118,7 +99,7 @@ func (nativeBackend) helper(ctx context.Context, r Request) ([]byte, error) {
 			return nil, err
 		}
 		// The persistent stream is unavailable; cold-start a single-shot helper.
-		return command(ctx, input, windowsPowerShell(), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", windowsEncodedCommand())
+		return command(ctx, input, windowsPowerShell(), windowsHelperArgs(false)...)
 	}
 	return nil, fmt.Errorf("no native helper on %s", runtime.GOOS)
 }
@@ -133,15 +114,31 @@ func RequestPermissions(ctx context.Context) error {
 	return err
 }
 
+// DriverStatus probes native availability for the CLI without requesting
+// permissions or taking a screenshot. On macOS it skips the AX window query.
+func DriverStatus(ctx context.Context) (State, error) {
+	if os.Getenv("DEEPSENTRY_COMPUTER_USE_DISABLED") == "1" {
+		return State{}, errors.New("computer_use disabled by operator environment")
+	}
+	if runtime.GOOS == "darwin" {
+		return nativeBackend{}.helperStatus(ctx, "permissions")
+	}
+	return nativeBackend{}.Status(ctx)
+}
+
+func (n nativeBackend) helperStatus(ctx context.Context, action string) (State, error) {
+	raw, err := n.helper(ctx, Request{Action: action})
+	if err != nil {
+		return State{}, err
+	}
+	var state State
+	err = json.Unmarshal(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), &state)
+	return state, err
+}
+
 func (n nativeBackend) Status(ctx context.Context) (State, error) {
 	if runtime.GOOS != "linux" {
-		raw, err := n.helper(ctx, Request{Action: "status"})
-		if err != nil {
-			return State{}, err
-		}
-		var state State
-		err = json.Unmarshal(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), &state)
-		return state, err
+		return n.helperStatus(ctx, "status")
 	}
 	state := State{Driver: "x11-xdotool", Surface: "X11 root desktop"}
 	if os.Getenv("XDG_SESSION_TYPE") == "wayland" || os.Getenv("WAYLAND_DISPLAY") != "" {
@@ -165,14 +162,59 @@ func (n nativeBackend) Status(ctx context.Context) (State, error) {
 	if _, err = fmt.Sscanf(string(raw), "%d %d", &state.Width, &state.Height); err != nil {
 		return state, err
 	}
-	raw, err = command(ctx, nil, "xdotool", "getactivewindow")
-	if err != nil {
-		return state, fmt.Errorf("cannot identify active X11 window: %w", err)
+	if err = x11Foreground(ctx, &state); err != nil {
+		return state, err
 	}
-	state.Foreground = strings.TrimSpace(string(raw))
 	state.Ready = state.Width > 0 && state.Height > 0
 	return state, nil
 }
+
+func x11Foreground(ctx context.Context, state *State) error {
+	raw, err := command(ctx, nil, "xdotool", "getactivewindow")
+	if err != nil {
+		return fmt.Errorf("cannot identify active X11 window: %w", err)
+	}
+	window, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 32)
+	if err != nil || window == 0 {
+		return errors.New("no valid active X11 window; observe again after focusing the intended window")
+	}
+	state.WindowID = strconv.FormatUint(window, 10)
+	state.Foreground = state.WindowID
+	state.AppID = ""
+	// _NET_WM_PID is optional. Prefer the numeric window ID to the title,
+	// which can include private document names and changes while typing.
+	out, err := command(ctx, nil, "xdotool", "getwindowpid", state.WindowID)
+	if err != nil {
+		return ctx.Err()
+	}
+	pid, err := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 31)
+	if err != nil || pid == 0 {
+		return nil
+	}
+	process := strconv.FormatUint(pid, 10)
+	name := ""
+	if exe, readErr := os.Readlink(filepath.Join("/proc", process, "exe")); readErr == nil {
+		name = strings.TrimSuffix(filepath.Base(exe), " (deleted)")
+		state.Foreground += ":" + name
+	}
+	state.AppID = name + ":pid:" + process
+	return nil
+}
+
+func verifyX11Focus(ctx context.Context, r Request) error {
+	if r.ExpectWindowID == "" {
+		return errors.New("missing X11 observation; observe before input")
+	}
+	var state State
+	if err := x11Foreground(ctx, &state); err != nil {
+		return err
+	}
+	if r.ExpectWindowID != state.WindowID || r.ExpectAppID != state.AppID {
+		return errors.New("active X11 window changed; observe again")
+	}
+	return nil
+}
+
 func (n nativeBackend) Capture(ctx context.Context, path string) error {
 	if runtime.GOOS == "linux" {
 		_, err := command(ctx, nil, "import", "-window", "root", "png:"+path)
@@ -217,7 +259,10 @@ func (n nativeBackend) Query(ctx context.Context, r Request) (ElementQueryResult
 	if err = json.Unmarshal(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), &payload); err != nil {
 		return ElementQueryResult{}, err
 	}
-	return ElementQueryResult{payload.Elements, payload.VisitedNodes, payload.Truncated, payload.StopReason}, nil
+	return ElementQueryResult{
+		Elements: payload.Elements, VisitedNodes: payload.VisitedNodes,
+		Truncated: payload.Truncated, StopReason: payload.StopReason,
+	}, nil
 }
 func (n nativeBackend) Input(ctx context.Context, r Request) error {
 	if runtime.GOOS != "linux" {
@@ -227,6 +272,9 @@ func (n nativeBackend) Input(ctx context.Context, r Request) error {
 	switch r.Action {
 	case "click_element", "press_element", "set_value":
 		return fmt.Errorf("click_element is not supported on this platform; use screenshot x,y")
+	}
+	if err := verifyX11Focus(ctx, r); err != nil {
+		return err
 	}
 	button := map[string]string{"left": "1", "middle": "2", "right": "3"}[r.Button]
 	move := []string{"mousemove", strconv.Itoa(r.X), strconv.Itoa(r.Y)}

@@ -32,8 +32,10 @@ func setViperDefaults() {
 func setReaderDefaults(reader *viper.Viper) {
 	reader.SetDefault("provider", "deepseek")
 	reader.SetDefault("api_protocol", "auto")
-	reader.SetDefault("api_url", "https://api.deepseek.com")
-	reader.SetDefault("model_name", "deepseek-flash")
+	// Register both keys for environment overrides. Resolve their defaults only
+	// after decoding provider, otherwise a partial profile routes to DeepSeek.
+	reader.SetDefault("api_url", "")
+	reader.SetDefault("model_name", "")
 	reader.SetDefault("temperature", 0.0)
 	reader.SetDefault("model_profile", "auto")
 	reader.SetDefault("model_parameter_b", 0.0)
@@ -89,6 +91,7 @@ func setReaderDefaults(reader *viper.Viper) {
 	reader.SetDefault("ssh_command_timeout_sec", 90)
 	reader.SetDefault("ssh_max_output_bytes", 512*1024)
 	reader.SetDefault("execution_budget.enabled", true)
+	reader.SetDefault("execution_budget.subagent_concurrency", DefaultSubagentConcurrency)
 	reader.SetDefault("execution_budget.max_steps", 180)
 	reader.SetDefault("execution_budget.subagent_max_steps", 90)
 	reader.SetDefault("execution_budget.total_steps", 300)
@@ -338,10 +341,20 @@ func (c Config) EffectiveModels() []ModelConfig {
 
 func mergeModelConfig(base Config, model ModelConfig, index int) ModelConfig {
 	model.Provider = firstNonEmptyConfig(model.Provider, base.Provider)
-	model.APIProtocol = firstNonEmptyConfig(model.APIProtocol, base.APIProtocol)
-	model.APIURL = firstNonEmptyConfig(model.APIURL, base.ApiURL)
-	model.APIKey = firstNonEmptyConfig(model.APIKey, base.ApiKey)
-	model.ModelName = firstNonEmptyConfig(model.ModelName, base.ModelName)
+	if CanonicalProviderID(model.Provider) == CanonicalProviderID(base.Provider) {
+		model.APIProtocol = firstNonEmptyConfig(model.APIProtocol, base.APIProtocol)
+		model.APIURL = firstNonEmptyConfig(model.APIURL, base.ApiURL)
+		model.ModelName = firstNonEmptyConfig(model.ModelName, base.ModelName)
+		if model.APIURL == base.ApiURL || sameModelOrigin(base.ApiURL, model.APIURL) {
+			model.APIKey = firstNonEmptyConfig(model.APIKey, base.ApiKey)
+		}
+	} else if preset, ok := FindProvider(model.Provider); ok {
+		// A fallback on another provider must not reuse the primary route,
+		// credential or model, even if those came from implicit defaults.
+		model.APIProtocol = firstNonEmptyConfig(model.APIProtocol, preset.Protocol)
+		model.APIURL = firstNonEmptyConfig(model.APIURL, preset.APIURL)
+		model.ModelName = firstNonEmptyConfig(model.ModelName, preset.Model)
+	}
 	model.ModelProfile = firstNonEmptyConfig(model.ModelProfile, base.ModelProfile)
 	model.VisionMode = firstNonEmptyConfig(model.VisionMode, base.VisionMode, "auto")
 	if model.Temperature == 0 {
@@ -363,6 +376,15 @@ func mergeModelConfig(base Config, model ModelConfig, index int) ModelConfig {
 		model.ID = fmt.Sprintf("model_%d_%s", index+1, model.ModelName)
 	}
 	return model
+}
+
+func sameModelOrigin(a, b string) bool {
+	left, err := url.Parse(strings.TrimSpace(a))
+	if err != nil || left.Host == "" || left.User != nil {
+		return false
+	}
+	right, err := url.Parse(strings.TrimSpace(b))
+	return err == nil && right.User == nil && strings.EqualFold(left.Scheme, right.Scheme) && strings.EqualFold(left.Host, right.Host)
 }
 
 // ConfigForModel materializes a model endpoint into the existing provider

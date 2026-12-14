@@ -97,7 +97,7 @@ var explicitContracts = map[string]ToolContract{
 			{Name: "key", Type: "string", Description: "CTRL/ALT/SHIFT/META 加 A-Z、0-9 或 ENTER/TAB/ESCAPE/SPACE/BACKSPACE/DELETE/UP/DOWN/LEFT/RIGHT/HOME/END/PAGEUP/PAGEDOWN，例如 CTRL+A"},
 			{Name: "amount", Type: "integer", Description: "滚动 -10..-1 向上，1..10 向下"},
 			{Name: "element_index", Type: "integer", Description: "当前 observe/query 元素列表中的 index。只在 grounding=element 时使用，换一观察即失效"},
-			{Name: "wait_ms", Type: "integer", Description: "wait 的等待毫秒数，200..3000。不注入键鼠"},
+			{Name: "wait_ms", Type: "integer", Description: "query 可选 500..10000 毫秒，等待同一前台窗口内控件连续两次稳定，不截图。省略时只查一次。wait 必填 200..3000 毫秒，等待后截图"},
 		},
 		Actions: []ActionSpec{
 			{Name: "status"}, {Name: "apps"}, {Name: "observe"}, {Name: "stop"}, {Name: "resume"}, {Name: "release"},

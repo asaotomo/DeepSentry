@@ -66,60 +66,85 @@ func (r *Runner) RunDue(now time.Time) (string, error) {
 	return r.RunDueContext(context.Background(), now)
 }
 func (r *Runner) RunDueContext(ctx context.Context, now time.Time) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	r.prepare()
 	if now.IsZero() {
 		now = time.Now()
 	}
-	due, err := r.Store.Due(now)
+	due, err := r.Store.due(ctx, now)
 	if err != nil {
 		return "", err
 	}
-	results := make(chan string, len(due))
+	// Drain one snapshot with the available slots. Overlapping ticks share
+	// the cap, and each claim rechecks pauses, edits and competing runners.
+	queue := make(chan int, len(due))
+	for i := range due {
+		queue <- i
+	}
+	close(queue)
+	results := make([]string, len(due))
 	var wg sync.WaitGroup
-	for _, task := range due {
-		if ctx.Err() != nil {
-			break
-		}
+workers:
+	for range min(len(due), cap(r.slots)) {
 		select {
 		case r.slots <- struct{}{}:
 		default:
-			continue
+			break workers
 		}
 		wg.Add(1)
-		go func(task Task) {
+		go func() {
 			defer wg.Done()
 			defer func() { <-r.slots }()
-			out, e := r.runClaimed(ctx, task.ID, now, false)
-			if e != nil {
-				out = e.Error()
+			for i := range queue {
+				if ctx.Err() != nil {
+					return
+				}
+				out, e := r.runClaimed(ctx, due[i].ID, now, false)
+				if e != nil {
+					out = e.Error()
+				}
+				results[i] = out
 			}
-			results <- out
-		}(task)
+		}()
 	}
 	wg.Wait()
-	close(results)
 	var lines []string
-	for out := range results {
+	for _, out := range results {
 		if out != "" {
 			lines = append(lines, out)
 		}
 	}
-	if len(lines) == 0 {
+	if len(lines) == 0 && ctx.Err() == nil {
 		return "无可执行到期任务（未到期、已运行或执行槽占用）", nil
 	}
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n"), ctx.Err()
 }
 func (r *Runner) RunNow(id string, now time.Time) (string, error) {
+	return r.RunNowContext(context.Background(), id, now)
+}
+
+func (r *Runner) RunNowContext(ctx context.Context, id string, now time.Time) (string, error) {
 	r.prepare()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case r.slots <- struct{}{}:
+		defer func() { <-r.slots }()
+	default:
+		return "", fmt.Errorf("当前执行槽已满，请稍后再试")
+	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-	return r.runClaimed(context.Background(), id, now, true)
+	return r.runClaimed(ctx, id, now, true)
 }
 func (r *Runner) runClaimed(ctx context.Context, id string, now time.Time, manual bool) (string, error) {
-	// Hash IDs instead of using user-controlled IDs as path components.
-	sum := sha256.Sum256([]byte(id))
-	release, ok, err := acquireRunLock(fmt.Sprintf("%s.%x", r.Store.Path, sum[:8]), now)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	release, ok, err := acquireTaskRunLock(r.Store.Path, id)
 	if err != nil {
 		return "", err
 	}
@@ -131,21 +156,33 @@ func (r *Runner) runClaimed(ctx context.Context, id string, now time.Time, manua
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	task, claimed, err := r.Store.Claim(id, now, manual)
+	task, claimed, err := r.Store.claim(ctx, id, now, manual)
 	if err != nil {
 		return "", err
 	}
 	if !claimed {
 		return "", nil
 	}
-	updated := r.runOne(ctx, task, now)
-	if err = r.Store.CompleteRun(updated); err != nil {
+	updated := r.runOne(ctx, task.Task, now)
+	if task.wasPaused && updated.Repeat != RepeatOnce {
+		// Manually running a paused job is not a request to resume it.
+		updated.Status = StatusDisabled
+	}
+	if err = r.Store.completeRun(&updated); err != nil {
 		return "", err
 	}
-	return updated.LastResult, nil
+	// A pause/removal during the task must not announce another run.
+	r.postRunNotice(updated, "info", formatRunClock(updated, updated.UpdatedAt))
+	return updated.LastResult, ctx.Err()
 }
 
 const staleRunLockAfter = 6 * time.Hour
+
+func acquireTaskRunLock(storePath, id string) (func(), bool, error) {
+	// Hash IDs instead of using user-controlled IDs as path components.
+	sum := sha256.Sum256([]byte(id))
+	return acquireRunLock(fmt.Sprintf("%s.%x", storePath, sum[:8]), time.Now())
+}
 
 func acquireRunLock(storePath string, now time.Time) (func(), bool, error) {
 	if strings.TrimSpace(storePath) == "" {
@@ -185,7 +222,9 @@ func (r *Runner) runOne(ctx context.Context, task Task, now time.Time) Task {
 	result := ""
 	var err error
 	replyText, isReply := directChatReply(task)
-	if isReply {
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	} else if isReply {
 		if postErr := postChatInbox(r.Store.Path, ChatInboxLine{TaskID: task.ID, Session: task.ReplySession, Kind: "result", Text: replyText, At: now}); postErr != nil {
 			err = postErr
 		} else {
@@ -203,6 +242,9 @@ func (r *Runner) runOne(ctx context.Context, task Task, now time.Time) Task {
 			err = fmt.Errorf("未知任务类型: %s", task.Kind)
 		}
 	}
+	if ctx.Err() != nil && !isReply {
+		err = ctx.Err()
+	}
 	if reportPath != "" {
 		task.LastReportPath = reportPath
 	}
@@ -211,8 +253,8 @@ func (r *Runner) runOne(ctx context.Context, task Task, now time.Time) Task {
 	} else {
 		task.LastResult = result
 	}
-	if task.Notify != NotifyNone && reportPath != "" {
-		task.LastResult += r.notifyTask(task, reportPath)
+	if ctx.Err() == nil && task.Notify != NotifyNone && reportPath != "" {
+		task.LastResult += r.notifyTask(ctx, task, reportPath)
 	}
 	task.Status = StatusEnabled
 	if err != nil {
@@ -224,6 +266,7 @@ func (r *Runner) runOne(ctx context.Context, task Task, now time.Time) Task {
 	if finished.Before(now) {
 		finished = now
 	}
+	task.UpdatedAt = finished
 	task.RunAt = nextRun(task, finished)
 	if task.Repeat == RepeatOnce {
 		task.Status = StatusCompleted
@@ -242,7 +285,6 @@ func (r *Runner) runOne(ctx context.Context, task Task, now time.Time) Task {
 			r.postRunNotice(task, "result", body)
 		}
 	}
-	r.postRunNotice(task, "info", formatRunClock(task, finished))
 	return task
 }
 
@@ -311,15 +353,21 @@ func (r *Runner) executeInspection(ctx context.Context, task Task, now time.Time
 			}
 			return reportPath, "", fmt.Errorf("没有可执行主机采集的目标；网络设备和文件协议需要 inspection.devices%s", scheduleWordNote(r.Config, reportPath))
 		}
-		results := executor.RunFleet(runnable, "all", command, 3)
+		results := executor.RunFleetWithProgressAndStop(runnable, "all", command, 3, nil, ctx.Done())
 		for _, item := range results {
 			if !item.Success || strings.TrimSpace(item.Output) == "" {
 				failures++
 			}
 		}
 		b.WriteString(executor.FormatFleetResults(results))
-	} else if executor.Active() != nil {
-		out, err := executor.Active().Run(command)
+	} else if active := executor.Active(); active != nil {
+		var out string
+		var err error
+		if stoppable, ok := active.(executor.StoppableStreamingExecutor); ok {
+			out, err = stoppable.RunWithStreamingAndStop(command, nil, ctx.Done())
+		} else {
+			out, err = active.Run(command)
+		}
 		b.WriteString("## 当前目标\n\n")
 		b.WriteString("```text\n")
 		b.WriteString(truncateReport(out, 24000))
@@ -397,7 +445,7 @@ func (r *Runner) executeAgent(ctx context.Context, task Task, now time.Time) (st
 	return reportPath, body, nil
 }
 
-func (r *Runner) notifyTask(task Task, reportPath string) string {
+func (r *Runner) notifyTask(ctx context.Context, task Task, reportPath string) string {
 	data, err := os.ReadFile(reportPath)
 	if err != nil {
 		return "；通知失败: " + err.Error()
@@ -413,7 +461,15 @@ func (r *Runner) notifyTask(task Task, reportPath string) string {
 	}
 	results := make([]string, 0, len(channels))
 	for _, ch := range channels {
-		label, notifyErr := r.sendNotification(ch, title, text)
+		if ctx.Err() != nil {
+			results = append(results, "通知已中止")
+			break
+		}
+		label, notifyErr := r.sendNotification(ctx, ch, title, text)
+		if notifyErr != nil && ctx.Err() != nil {
+			results = append(results, label+"通知已中止，送达状态未知")
+			break
+		}
 		if notifyErr != nil {
 			results = append(results, fmt.Sprintf("%s通知失败: %v", label, notifyErr))
 		} else {
@@ -426,41 +482,28 @@ func (r *Runner) notifyTask(task Task, reportPath string) string {
 	return "；" + strings.Join(results, "；")
 }
 
-func (r *Runner) sendNotification(channel, title, text string) (string, error) {
+func (r *Runner) sendNotification(ctx context.Context, channel, title, text string) (string, error) {
 	switch channel {
 	case NotifyDingTalk:
-		return "钉钉", SendDingTalkMarkdown(r.Config.DingTalkWebhook, r.Config.DingTalkSecret, title, text)
+		return "钉钉", sendDingTalkMarkdown(ctx, r.Config.DingTalkWebhook, r.Config.DingTalkSecret, title, text)
 	case NotifyFeishu:
-		return "飞书", SendFeishuMarkdown(r.Config.FeishuWebhook, r.Config.FeishuSecret, title, text)
+		return "飞书", sendFeishuMarkdown(ctx, r.Config.FeishuWebhook, r.Config.FeishuSecret, title, text)
 	case NotifyEmail:
-		return "邮件", SendEmailGatewayMarkdown(r.Config.EmailGatewayURL, r.Config.EmailGatewayToken, r.Config.EmailGatewayHeader, r.Config.EmailTo, r.Config.EmailFrom, title, text)
+		return "邮件", sendEmailGatewayMarkdown(ctx, r.Config.EmailGatewayURL, r.Config.EmailGatewayToken, r.Config.EmailGatewayHeader, r.Config.EmailTo, r.Config.EmailFrom, title, text)
 	default:
 		return channel, fmt.Errorf("未知通知通道: %s", channel)
 	}
 }
 
 func nextRun(task Task, now time.Time) time.Time {
-	next := task.RunAt
-	switch task.Repeat {
-	case RepeatDaily:
-		for !next.After(now) {
-			next = next.AddDate(0, 0, 1)
-		}
-	case RepeatWeekly:
-		for !next.After(now) {
-			next = next.AddDate(0, 0, 7)
-		}
-	case RepeatInterval:
-		sec := task.IntervalSec
-		if sec <= 0 {
-			sec = 3600
-		}
-		d := time.Duration(sec) * time.Second
-		if !next.After(now) {
-			next = next.Add((now.Sub(next)/d + 1) * d)
+	// JSON retains an offset but loses the IANA zone and its DST rules.
+	at := task.RunAt
+	if task.Timezone != "" {
+		if loc, _, err := resolveLocation(task.Timezone); err == nil {
+			at = at.In(loc)
 		}
 	}
-	return next
+	return advanceRepeat(at, now, task.Repeat, task.IntervalSec)
 }
 
 func writeScheduleReport(id string, now time.Time, content string) (string, error) {

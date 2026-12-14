@@ -1013,7 +1013,7 @@ func TestClaudeRefusalStopReasonIsError(t *testing.T) {
 }
 
 func TestResponsesProtocolUsesSingleEndpointAndGPT6Parameters(t *testing.T) {
-	for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
+	for _, model := range []string{"gpt-6.3-astra", "gpt-6.3-astra-2026-12-11", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
 		t.Run(model, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/gateway/v1/responses" {
@@ -1044,7 +1044,7 @@ func TestResponsesProtocolUsesSingleEndpointAndGPT6Parameters(t *testing.T) {
 }
 
 func TestGPT6ChatMarshalingOmitsUnsupportedFields(t *testing.T) {
-	for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
+	for _, model := range []string{"gpt-6.3-astra", "gpt-6.3-astra-2026-12-11", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"} {
 		t.Run(model, func(t *testing.T) {
 			b, err := json.Marshal(ChatRequest{Model: model, Temperature: 0.5, MaxTokens: 8192})
 			if err != nil {
@@ -1066,7 +1066,7 @@ func TestGPT6ChatMarshalingOmitsUnsupportedFields(t *testing.T) {
 }
 
 func TestGPT6ChatDoesNotSendNativeToolsAtDefaultReasoningEffort(t *testing.T) {
-	for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"} {
+	for _, model := range []string{"gpt-6.3-astra", "gpt-6.3-astra-2026-12-11", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"} {
 		t.Run(model, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request map[string]any

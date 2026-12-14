@@ -359,18 +359,27 @@ func (s *Service) setSessionGenLocked(own string, gen int) error {
 	return nil
 }
 
-func normalizeChatCommand(text string) string {
-	fields := strings.Fields(text)
-	if len(fields) == 0 {
-		return text
+// Mobile clients often paste a command and its ID on separate lines. Only
+// consume the separator, leaving multiline task descriptions intact.
+func splitChatCommand(text string) (string, string) {
+	if i := strings.IndexFunc(text, unicode.IsSpace); i >= 0 {
+		return text[:i], strings.TrimSpace(text[i:])
 	}
-	switch strings.ToLower(fields[0]) {
-	case "/delivery", "/retry", "/steer", "/stop", "/cancel", "/new", "/reset", "/status", "/result", "/help", "/sessions":
-		cmd := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
-		if cmd == "cancel" && len(fields) == 1 {
+	return text, ""
+}
+
+func normalizeChatCommand(text string) string {
+	verb, arg := splitChatCommand(text)
+	if verb == "/ds" {
+		return strings.TrimSpace("/ds " + arg)
+	}
+	switch strings.ToLower(verb) {
+	case "/jobs", "/delivery", "/retry", "/steer", "/stop", "/cancel", "/new", "/reset", "/status", "/result", "/help", "/sessions":
+		cmd := strings.ToLower(strings.TrimPrefix(verb, "/"))
+		if cmd == "cancel" && arg == "" {
 			cmd = "stop"
 		}
-		return strings.TrimSpace("/ds " + cmd + " " + strings.TrimSpace(text[len(fields[0]):]))
+		return strings.TrimSpace("/ds " + cmd + " " + arg)
 	default:
 		return text
 	}

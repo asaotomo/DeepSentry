@@ -38,7 +38,7 @@ func buildRegistry() map[string]*Tool {
 	all := []*Tool{
 		{Name: "task_wait", Category: "自动化任务", Description: "条件等待，不消耗模型轮次；下载验证大小或校验和后继续，可中止", RiskLevel: RiskLow, Perspective: PerspectiveController, ArgsHint: "mode,path,timeout_sec,interval_sec,stable_sec,expected_size,sha256"},
 		{Name: "task_context", Category: "自动化任务", Description: "保存/读取长任务工作记录，并可启动可恢复流程（网页巡检→截图核验→报告）。随会话 checkpoint 恢复，已完成节点不重做", RiskLevel: RiskLow, Perspective: PerspectiveController, ArgsHint: "action,goal,progress,next_step,waiting_for,side_effects,evidence,name,reset"},
-		{Name: "computer_use", Category: "桌面操作", Description: "桌面兜底。macOS/Windows 可 query 定向查找并优先用元素动作；无元素时使用截图像素。", RiskLevel: RiskHigh, Perspective: PerspectiveController, ArgsHint: "action, observation_id, action_id, element_index, x, y, text, role, match_mode, limit, max_nodes, key, amount, wait_ms"},
+		{Name: "computer_use", Category: "桌面操作", Description: "本机原生桌面与系统对话框。macOS/Windows 可 query 定向查找或等待控件稳定，支持纯文本只读查询。输入需视觉模型及有效观察 ID。", RiskLevel: RiskHigh, Perspective: PerspectiveController, ArgsHint: "action, observation_id, action_id, element_index, x, y, text, role, match_mode, limit, max_nodes, key, amount, wait_ms"},
 		{Name: "ping", Category: "网络连通", Description: "TCP 探活 (Go 原生，无需 ping 命令)", RiskLevel: RiskLow, Perspective: PerspectiveController, ArgsHint: "host(必填), count(默认4)"},
 		{Name: "traceroute", Category: "网络连通", Description: "不是逐跳路由。只做 DNS 与 TCP 探活，不能当作路径证据", RiskLevel: RiskLow, Perspective: PerspectiveController, ArgsHint: "host(必填)"},
 		{Name: "dns_lookup", Category: "网络连通", Description: "DNS 解析 (Go net.Resolver)，支持 A/AAAA/CNAME/MX/NS/TXT", RiskLevel: RiskLow, Perspective: PerspectiveController, ArgsHint: "host(必填), type(A/AAAA/CNAME/MX/NS/TXT)"},

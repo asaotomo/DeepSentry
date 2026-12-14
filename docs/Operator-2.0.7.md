@@ -85,7 +85,7 @@ Mac 模拟串口实测，混有乱码和残缺 UTF-8 字符的输出仍能匹配
 | 鹰眼 MCP 1.0.15 | 54 | 已核对 SHA-256 的 GitHub Chrome 扩展 `v1.0.7` 压缩包内服务文件。 [GitHub 发布](https://github.com/asaotomo/Hx0-HawkEye/releases/tag/v1.0.7) |
 | 鹰眼 MCP 1.0.18 | 52 | 本机 `MCP-1.0.18-双浏览器通用` 服务文件。 |
 
-工具数量随服务构建和启用配置变化，以 `/mcp status` 的实时报数为准。
+上表保留候选版的历史记录。2026-12-14 修订版对照[鹰眼扩展 1.0.8](https://github.com/asaotomo/Hx0-HawkEye/releases/tag/v1.0.8)，MCP 服务仍为 1.0.15，full 模式实测有 55 个工具。工具数量随构建和启用配置变化，以 `/mcp status` 的结果为准。
 
 候选版复核时，两个 GitHub 仓库标记的最新公开版本仍分别是 FofaMap 2.0.2 和鹰眼扩展 1.0.7。 [FofaMap 发布](https://github.com/asaotomo/FofaMap/releases/tag/v2.0.2) · [鹰眼发布](https://github.com/asaotomo/Hx0-HawkEye/releases/tag/v1.0.7)
 
@@ -189,7 +189,11 @@ deepsentry model tts --input text.txt --out speech.wav
 
 `model search`、`model fetch`、`model tts`、`model ocr` 和 `model asr` 沿用已保存的脱敏开关。开启时，搜索词和语音文稿先脱敏，搜索结果中的当次随机占位符在本机还原。生成的音频会读出脱敏后的文字。链接含敏感值时，程序会在发送前终止抓取。图像、文档和语音上传需要用 `--redact=false` 明确允许本次原样发送，该选项只影响本次命令。 [DeepSeek 搜索与抓取](https://api-docs.deepseek.com/guides/search/) · [文件与语音 API](https://api-docs.deepseek.com/news/news261113/)
 
-## 实时模型目录
+## 模型选择与实时目录
+
+离线查看内置候选可运行 `deepsentry model presets` 或在终端输入 `/model presets anthropic`。未列出已保存型号时，配置向导会保留同一连接下的选择。模型切换可输入 `/model use <ID>`，仅向当前账号查询目录，不需要原模型回答。无法核实或有多个匹配时不会保存。保存后退出程序再启动即可应用。
+
+自然语言示例为 `/setting 把主模型改成 Claude Sonnet 5.5`。加上 `--preview` 可先查看选择，例如 `/setting --preview 把主模型改成 Claude Sonnet 5.5`。预览仍由当前模型理解请求，跳过目录核验和配置写入。
 
 主程序初始化时，在填写 API 地址和密钥后会先读取模型目录。按 Tab 查看该账号返回的型号，也可手动输入 Model ID。选中型号后，向导显示服务商报告的上下文、输入输出类型和图像能力。云端模型的自动上下文保留为 `context_window_tokens: 0`。之后每次启动都会在同一服务地址读取所选主模型的上下文及自动图像能力，读取结果仅在本次进程内使用。手动指定的上下文及图像设置优先。目录连接失败或服务商未报告相应字段时，仍可用已有的预设与回退规则启动。 [DeepSeek 模型列表](https://api-docs.deepseek.com/zh-cn/api/list-models/)
 
@@ -199,7 +203,7 @@ deepsentry model tts --input text.txt --out speech.wav
 
 使用 xAI 官方地址时，`xai` 和原有的 `grok` 配置都从同一个区域并行读取对话模型的图像能力和上下文长度。按型号或明确的别名匹配后，`/model list` 显示合并结果。通用目录临时不可用时，已收到的图像能力仍可显示，上下文可使用手动配置或已有预设。 [xAI 目录接口](https://docs.x.ai/developers/rest-api-reference/inference/models) · [xAI 区域端点](https://docs.x.ai/developers/advanced-api-usage/regions)
 
-新建 OpenAI 配置默认选择 `gpt-6.2-astra`，可从账号目录选择 `gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna` 等可用型号。已有配置沿用显式填写的型号，默认协议为 Responses。GPT‑6.2 Astra 和 Sol 支持图像输入，预算采用官方 1,050,000 token 窗口、922,000 token 输入和 128,000 token 输出上限。 [OpenAI 模型目录](https://developers.openai.com/api/docs/models) · [GPT‑6.2 请求参数](https://developers.openai.com/api/docs/guides/latest-model)
+新建 OpenAI 配置默认选择 `gpt-6.3-astra`，可从账号目录选择 `gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna` 等可用型号。已有配置沿用显式填写的型号，默认协议为 Responses。GPT‑6.3 Astra 和 GPT‑6.2 Sol 支持图像输入，预算采用官方 1,050,000 token 窗口、922,000 token 输入和 128,000 token 输出上限。 [OpenAI 模型目录](https://developers.openai.com/api/docs/models) · [GPT‑6.3 请求参数](https://developers.openai.com/api/docs/guides/latest-model)
 
 也可以直接说「重新读取当前服务商的模型目录，并刷新本会话的上下文和图片能力」。`/model list` 和这类自然语言请求会把最新观测用于当前终端的人工问答和媒体处理。手动配置优先。LM Studio 和 llama.cpp 使用已加载实例的窗口大小，Ollama 使用运行实例报告的窗口。 [LM Studio 模型列表](https://lmstudio.ai/docs/developer/rest/list)
 
@@ -234,7 +238,7 @@ llama.cpp 默认连接 `http://127.0.0.1:8080/v1`。模型列表报告 ID、训�
 
 ## 多服务商问答
 
-运行 `model list --provider <服务商>` 后，把服务商返回的 `id` 传给 `model ask --provider <服务商> --model <id>`。`ask` 支持 Gemini、Claude、OpenRouter、xAI、Ollama 和兼容 Chat Completions 的端点，也保留 DeepSeek 为默认服务商。`--image` 需要选择支持图像输入的模型，其他服务商使用各自的默认思考设置。Claude 单次问答的输出上限为 4096 tokens。OpenAI 的命名入口用于查模型目录。
+运行 `model list --provider <服务商>` 后，把服务商返回的 `id` 传给 `model ask --provider <服务商> --model <id>`。`ask` 支持 Gemini、Claude、OpenRouter、xAI、Ollama 和兼容 Chat Completions 的端点，也保留 DeepSeek 为默认服务商。`--image` 需要选择支持图像输入的模型，其他服务商使用各自的默认思考设置。Claude 单次问答的输出上限为 4096 tokens。命名服务商的 `ask` 可省略 `--model` 使用内置默认值，OpenAI 单轮问答走 Chat Completions。Ollama、LM Studio、llama.cpp、vLLM、SGLang、LocalAI、OpenRouter 和自定义网关请显式指定 ID。独立命令使用环境变量，Google 使用 `GEMINI_API_KEY`，千问使用 `DASHSCOPE_API_KEY`，其他内置云服务使用大写主服务商名加 `_API_KEY`，例如 `OPENAI_API_KEY` 和 `MINIMAX_API_KEY`。
 
 ```bash
 deepsentry model ask --provider gemini --model "$GEMINI_MODEL" --image display.png --input question.txt

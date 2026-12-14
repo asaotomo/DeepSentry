@@ -94,7 +94,7 @@ func maskAgentMessages(cfg config.Config, messages []Message, contexts ...contex
 			msg.privacyReferences = nil
 		}
 		fields = append(fields, &msg.Content, &msg.ReasoningContent)
-		semanticFields = append(semanticFields, msg.Role != "system", msg.Role != "system")
+		semanticFields = append(semanticFields, msg.Role != "system" || msg.semanticData, msg.Role != "system")
 		if msg.ID != "" {
 			identifiers = append(identifiers, privacyIdentifier{value: &msg.ID})
 		}
@@ -186,7 +186,7 @@ func maskPrivacyIdentifiers(identifiers []privacyIdentifier, masked []string) {
 
 // compactedHistoryMessage stores one masked summary with a single mapping
 // for its references, regardless of how many model calls produced its parts.
-func compactedHistoryMessage(parts []Message) (Message, error) {
+func compactedHistoryMessage(parts []Message, budget int, contexts ...context.Context) (Message, error) {
 	pref, err := modelservice.LoadPrivacyPreference()
 	if err != nil {
 		return Message{}, err
@@ -197,7 +197,7 @@ func compactedHistoryMessage(parts []Message) (Message, error) {
 	}
 	var aliases *modelservice.Redactor
 	if protect {
-		parts, aliases, err = maskAgentMessages(config.GlobalConfig, parts)
+		parts, aliases, err = maskAgentMessages(config.GlobalConfig, parts, contexts...)
 		if err != nil {
 			return Message{}, err
 		}
@@ -206,7 +206,7 @@ func compactedHistoryMessage(parts []Message) (Message, error) {
 	for i, part := range parts {
 		text[i] = part.Content
 	}
-	summary := Message{Role: "system", Content: strings.Join(text, "\n\n"), ProtectedReport: protect}
+	summary := Message{Role: "system", Content: boundedSummaryText(text, budget), ProtectedReport: protect}
 	if aliases != nil {
 		summary.privacyReferences = aliases.ReportReferences(summary.Content)
 	}
@@ -232,6 +232,7 @@ func ModelTextSecrets(cfg config.Config) []string {
 	for _, target := range cfg.Targets {
 		keys = append(keys, target.Password, target.KeyPassphrase, target.EnablePassword)
 	}
+	keys = append(keys, cfg.AdditionalRedactionSecrets()...)
 	secrets := keys[:0]
 	for _, key := range keys {
 		if key != "" && !strings.EqualFold(strings.TrimSpace(key), "none") {

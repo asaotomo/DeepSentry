@@ -384,6 +384,7 @@ func fofaMapMCPContextScore(name, query string) int {
 func hawkEyeTaskIntent(query string) bool {
 	for _, value := range []string{
 		"hawkeye", "鹰眼", "hx0", "浏览器", "页面", "网页", "browser", "bilibili", "b站",
+		"标签页", "悬停", "下拉框", "填表", "表单", "网页弹窗", "网页拖拽", "https://", "http://",
 		"抓包", "流量", "请求头", "请求体", "capture", "traffic", "request", "header", "body",
 		"拦截", "改包", "intercept", "release", "drop", "fuzz", "重放", "replay", "截图", "captcha",
 		"播放", "倍速", "全屏", "视频", "watch", "play", "fullscreen",
@@ -405,7 +406,7 @@ func hawkEyeMCPContextScore(name, query string) int {
 		}
 		return false
 	}
-	browserIntent := containsAny("浏览器", "页面", "网页", "打开", "访问", "点击", "输入", "browser", "website", "navigate", "click", "b站", "bilibili", "播放", "视频", "watch", "play")
+	browserIntent := containsAny("浏览器", "页面", "网页", "表单", "标签页", "下拉框", "悬停", "填表", "https://", "http://", "打开", "访问", "点击", "输入", "browser", "website", "navigate", "click", "b站", "bilibili", "播放", "视频", "watch", "play")
 	captureIntent := containsAny("抓包", "流量", "请求头", "请求体", "响应", "capture", "traffic", "request", "header", "body")
 	interceptIntent := containsAny("拦截", "改包", "放行", "丢弃", "intercept", "release", "drop")
 	securityIntent := containsAny("安全", "渗透", "漏洞", "审计", "ctf", "fuzz", "重放", "敏感", "暗链", "security", "pentest", "replay")
@@ -436,6 +437,53 @@ func hawkEyeMCPContextScore(name, query string) int {
 		add(650, "browser_tabs", "browser_navigate", "browser_snapshot", "browser_find", "browser_read_text")
 		add(470, "browser_click", "browser_type", "browser_press_key", "browser_wait_for", "browser_scroll")
 		add(260, "browser_hover", "browser_select_option", "browser_fill_form", "browser_handle_dialog", "browser_reload")
+		// A small tool budget must still expose the interaction the user
+		// actually requested, including its observation and verification.
+		add(230, "browser_snapshot")
+		if containsAny("填表", "表单", "多项填写", "填写", "fill form", "fill out") {
+			add(1100, "browser_fill_form")
+			add(450, "browser_type", "browser_wait_for")
+		}
+		if containsAny("下拉", "选项", "选择框", "dropdown", "select option") {
+			add(1100, "browser_select_option")
+		}
+		if containsAny("悬停", "移入", "菜单", "hover") {
+			add(1080, "browser_hover")
+			add(420, "browser_click")
+		}
+		if containsAny("拖拽", "拖动", "拖到", "drag and drop", "drag ") {
+			add(1100, "browser_drag")
+		}
+		if containsAny("弹窗", "对话框", "确认框", "dialog", "alert") {
+			add(1100, "browser_handle_dialog")
+		}
+		if containsAny("上页", "上一页", "后退", "返回上", "go back") {
+			add(1050, "browser_go_back")
+		}
+		if containsAny("前进", "go forward") {
+			add(1050, "browser_go_forward")
+		}
+		if containsAny("刷新", "reload", "refresh") {
+			add(1050, "browser_reload")
+		}
+		if containsAny("等到", "等它", "等待", "出现", "消失", "加载", "wait for") {
+			add(1080, "browser_wait_for")
+		}
+		if containsAny("标签页", "当前页", "后台", "tab ") {
+			add(860, "browser_tabs")
+		}
+		if containsAny("双击", "右键", "点击", "click") {
+			add(600, "browser_click")
+		}
+		if containsAny("滚动", "滚到", "scroll") {
+			add(710, "browser_scroll")
+		}
+		if containsAny("输入", "键入", "type ", "填入") {
+			add(620, "browser_type")
+		}
+		if containsAny("按键", "快捷键", "回车", "enter key", "press ") {
+			add(620, "browser_press_key")
+		}
 	}
 	if captureIntent {
 		add(760, "hawkeye_capture_state", "hawkeye_capture_start", "hawkeye_capture_history", "hawkeye_capture_inspect", "hawkeye_request_get")

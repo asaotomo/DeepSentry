@@ -61,6 +61,8 @@ func TestOperatorPatchValidationAndPreviewLeaveConfigUntouched(t *testing.T) {
 		{"unknown_feature": true}, {"ssh_host": 23}, {"targets": []any{map[string]any{"unknown": true}}},
 		{"search": map[string]any{"enabled": true}, "search.enabled": false},
 		{"targets.7.host": "192.0.2.1:22"}, {"execution_budget.max_steps": -123},
+		{"chat.max_concurrent": 6}, {"chat": map[string]any{"max_concurrent": -1}},
+		{"execution_budget.subagent_concurrency": 13},
 	} {
 		if _, err := ApplyOperatorConfigPatch(changes); err == nil {
 			t.Fatalf("accepted invalid configuration keys: %v", changes)
@@ -172,5 +174,32 @@ func TestOperatorLocalModeSaveAndRepeatExplainPendingFleetSession(t *testing.T) 
 	saved, err := decodeConfigNode(doc)
 	if err != nil || saved.TargetProtocol != "local" || len(saved.Targets) != 0 || len(GlobalConfig.Targets) != 1 {
 		t.Fatal("local mode save lost its meaning or silently switched an active session")
+	}
+}
+
+func TestReadOperatorConfigFieldsNoCredentialsOrChanges(t *testing.T) {
+	path := selfConfigFixture(t)
+	before, _ := os.ReadFile(path)
+	text, err := ReadOperatorConfigFields([]string{"api_key", "balance_query.headers.X-Credential", "history_budget_tokens", "scheduler_timezone"})
+	if err != nil || strings.Contains(text, "fixture-secret") || !strings.Contains(text, "24000") || !strings.Contains(text, "未配置") {
+		t.Fatalf("unexpected read-only result %q err=%v", text, err)
+	}
+	if _, err := ReadOperatorConfigFields([]string{"chat.qq.enabled"}); err == nil {
+		t.Fatal("unknown setting accepted")
+	}
+	after, _ := os.ReadFile(path)
+	if string(before) != string(after) {
+		t.Fatal("query changed YAML")
+	}
+}
+
+func TestSettingsContextDoesNotExpandCredentialAliases(t *testing.T) {
+	path := selfConfigFixture(t)
+	if err := os.WriteFile(path, []byte("api_key: &access hidden-aliased-example\nuser_id: *access\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := OperatorConfigContext()
+	if err != nil || strings.Contains(state, "hidden-aliased-example") {
+		t.Fatalf("configuration alias leaked or context failed: %v", err)
 	}
 }

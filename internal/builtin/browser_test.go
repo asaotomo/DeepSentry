@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -78,15 +79,6 @@ func TestLimitedStringBufferTruncates(t *testing.T) {
 	}
 }
 
-func TestBrowserSelectorReference(t *testing.T) {
-	if got := browserSelector("@e12"); got != `[data-deepsentry-ref="e12"]` {
-		t.Fatalf("browserSelector reference = %q", got)
-	}
-	if got := browserSelector("#search"); got != "#search" {
-		t.Fatalf("browserSelector css = %q", got)
-	}
-}
-
 func TestSliceBrowserTextUsesRuneOffsets(t *testing.T) {
 	page, total, next := sliceBrowserText("甲乙丙丁戊", 2, 2)
 	if page != "丙丁" || total != 5 || next != 4 {
@@ -128,7 +120,13 @@ func TestControlledHeadlessBrowserSession(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`<!doctype html><html><head><title>Browser Control Test</title></head><body>
 <input id="query" aria-label="query"><button id="apply" onclick="document.getElementById('result').textContent=document.getElementById('query').value">Apply</button>
-<a id="next" href="/next">Read details</a><p id="result">waiting</p></body></html>`))
+<a id="next" href="/next">Read details</a><p id="result">waiting</p>
+<input value="private-text"><input type="password" value="private-password"><textarea>private-note</textarea>
+<input readonly><input disabled><select id="plan"><option disabled value="bad">Disabled</option><option value="ok">OK</option></select>
+<div contenteditable="true">private-editable</div>
+<button disabled>Disabled</button><button style="display:none" id="hidden">Hidden</button>
+<div style="position:relative"><button id="covered">Covered</button><div style="position:absolute;inset:0"></div></div>
+</body></html>`))
 	}))
 	defer server.Close()
 
@@ -139,8 +137,33 @@ func TestControlledHeadlessBrowserSession(t *testing.T) {
 	if !strings.Contains(out, "Browser Control Test") || !strings.Contains(out, "@e") {
 		t.Fatalf("unexpected open snapshot: %s", out)
 	}
-	if _, err := BrowserInteract("type", "", "#query", "hello browser", "", "", true, false, 50, 5000, 0, 0, 120); err != nil {
+	if strings.Contains(out, "private-") {
+		t.Fatal("snapshot exposed a form value")
+	}
+	ref := regexp.MustCompile(`@e[0-9]+_[a-z0-9]+`).FindString(out)
+	if ref == "" {
+		t.Fatal("no scoped reference")
+	}
+	for selector, want := range map[string]string{"button": "unique", "#covered": "obscured", "#hidden": "not visible", "button:disabled": "disabled"} {
+		if _, err := BrowserInteract("click", "", selector, "", "", "", false, false, 1, 5000, 0, 0, 120); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s should be refused with %s: %v", selector, want, err)
+		}
+	}
+	for selector, want := range map[string]string{"input": "unique", "input:disabled": "disabled", "input[readonly]": "not editable"} {
+		if _, err := BrowserInteract("type", "", selector, "wrong", "", "", true, false, 1, 5000, 0, 0, 120); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s should be refused with %s: %v", selector, want, err)
+		}
+	}
+	if _, err := BrowserInteract("select", "", "#plan", "", "bad", "", false, false, 1, 5000, 0, 0, 120); err == nil {
+		t.Fatal("disabled option allowed")
+	}
+	if out, err := BrowserInteract("type", "", ref, "hello browser", "", "", true, false, 50, 5000, 0, 0, 120); err != nil {
 		t.Fatalf("type: %v", err)
+	} else if strings.Contains(out, "hello browser") {
+		t.Fatal("snapshot exposed typed input before it appeared in the result")
+	}
+	if _, err := BrowserInteract("type", "", ref, "wrong", "", "", true, false, 50, 5000, 0, 0, 120); err == nil || !strings.Contains(err.Error(), "stale reference") {
+		t.Fatalf("old reference accepted after refresh: %v", err)
 	}
 	out, err = BrowserInteract("click", "", "#apply", "", "", "", true, false, 50, 5000, 0, 0, 120)
 	if err != nil {
@@ -149,12 +172,19 @@ func TestControlledHeadlessBrowserSession(t *testing.T) {
 	if !strings.Contains(out, "hello browser") {
 		t.Fatalf("interaction result missing from snapshot: %s", out)
 	}
-	out, err = BrowserBrowse("follow", "", "", "", "#next", 50, 5000, 0, 0, 120)
+	link := regexp.MustCompile(`(@e[0-9]+_[a-z0-9]+) <a>`).FindStringSubmatch(out)
+	if len(link) != 2 {
+		t.Fatal("missing hyperlink reference")
+	}
+	out, err = BrowserBrowse("follow", "", "", "", link[1], 50, 5000, 0, 0, 120)
 	if err != nil {
 		t.Fatalf("follow link: %v", err)
 	}
 	if !strings.Contains(out, "Deep Result Page") || !strings.Contains(out, "followed link successfully") {
 		t.Fatalf("follow result missing destination snapshot: %s", out)
+	}
+	if _, err := BrowserBrowse("follow", "", "", "", link[1], 50, 5000, 0, 0, 120); err == nil || !strings.Contains(err.Error(), "stale reference") {
+		t.Fatalf("old reference accepted after navigation: %v", err)
 	}
 }
 

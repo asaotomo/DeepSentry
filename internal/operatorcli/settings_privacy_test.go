@@ -1,6 +1,11 @@
 package operatorcli
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -33,6 +38,10 @@ func TestRemoteSettingsUtteranceHidesAndRestoresSecrets(t *testing.T) {
 	aliases := regexp.MustCompile(`\[\[DS_[^\]]+\]\]`).FindAllString(masked, -1)
 	if len(aliases) < 2 {
 		t.Fatalf("expected distinct placeholders, got %q", masked)
+	}
+	question := `{"action":"clarify","question":"确认覆盖 ` + aliases[0] + ` 吗？"}`
+	if got, err := RestoreSettingsReply(question, redactor); err != nil || got != question {
+		t.Fatal("clarification expanded protected data")
 	}
 	reply := `{"action":"remember_alias","source":"` + aliases[0] + `","alias":"` + aliases[1] + `"}`
 	restored, err := RestoreSettingsReply(reply, redactor)
@@ -90,5 +99,65 @@ func TestSettingsModelSeesExistingCustomRuleWithoutLeakingItsValues(t *testing.T
 		if strings.Contains(instruction, secret) {
 			t.Fatal("stored sensitive data leaked into remote settings context")
 		}
+	}
+}
+
+func TestNaturalSettingsAndIntegrationValuesRoundTrip(t *testing.T) {
+	useTemporaryPrivacyHome(t)
+	if err := modelservice.SavePrivacyPreference(true); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Provider: "deepseek", ApiURL: "https://api.deepseek.com", ModelName: "fixture",
+		MCPServerConfigs: []config.MCPServerConfig{{Headers: map[string]string{"Authorization": "Bearer example-opaque-value"}, Env: map[string]string{"APP_SECRET": "example-extra-value"}}},
+		Models:           []config.ModelConfig{{BalanceQuery: &config.BalanceQueryConfig{Headers: map[string]string{"X-Billing": "example-billing-value"}}}},
+	}
+	for _, text := range []string{
+		"把 API Key 换成 example-opaque-new，保留当前模型",
+		"把密码改为 example-pass，保留当前模型",
+		"密码设置为 \"example-two words\"，保留当前模型",
+		"example-opaque-value example-extra-value example-billing-value，保留当前模型",
+	} {
+		masked, r, err := MaskSettingsUtterance(cfg, text)
+		if err != nil || r == nil || strings.Contains(masked, "example-") || strings.Contains(masked, "words") || !strings.Contains(masked, "保留当前模型") {
+			t.Fatalf("invalid mask or request scope, err=%v", err)
+		}
+		if got, err := r.Restore(masked); err != nil || got != text {
+			t.Fatalf("settings round-trip lost text, err=%v", err)
+		}
+	}
+}
+
+type settingsRequestTransport func(*http.Request) (*http.Response, error)
+
+func (f settingsRequestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestStandaloneModelSettingsProtectsInputs(t *testing.T) {
+	useTemporaryPrivacyHome(t)
+	if err := modelservice.SavePrivacyPreference(true); err != nil {
+		t.Fatal(err)
+	}
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	called := false
+	http.DefaultTransport = settingsRequestTransport(func(req *http.Request) (*http.Response, error) {
+		called = true
+		var msg struct{ Messages []struct{ Content string } }
+		if err := json.NewDecoder(req.Body).Decode(&msg); err != nil || len(msg.Messages) != 2 {
+			t.Fatal("malformed model request")
+		}
+		_ = req.Body.Close()
+		prompt := msg.Messages[1].Content
+		if strings.Contains(prompt, "192.0.2.14") || strings.Contains(prompt, "example-cli-value") || !strings.Contains(prompt, "[[DS_") {
+			t.Fatal("standalone settings did not use the configured privacy boundary")
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"{\"action\":\"unsupported\"}"}}]}`))}, nil
+	})
+	t.Setenv("DEEPSEEK_API_KEY", "fixture-key")
+	path := filepath.Join(t.TempDir(), "input.txt")
+	if err := os.WriteFile(path, []byte("为 192.0.2.14 的密码改为 example-cli-value"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSettingsRequest(t.Context(), "deepseek", "", "", "fixture", path); err != nil || !called {
+		t.Fatal("settings CLI failed", err)
 	}
 }

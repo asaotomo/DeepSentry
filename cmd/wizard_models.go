@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"ai-edr/internal/config"
 	"ai-edr/internal/modelservice"
@@ -38,7 +41,7 @@ func askWizardModelConfig(provider, defaultURL, defaultModel, urlHelp string, lo
 	}
 	keyHelp := "填写此地址的 API Key。本地或未开启鉴权的服务可留空。"
 	if sameProvider && savedKey != "" && !strings.EqualFold(savedKey, "none") {
-		keyHelp += " 地址相同时，回车沿用已保存的密钥。"
+		keyHelp += " 地址相同时，回车沿用已保存的密钥，输入 none 清除。"
 	}
 	protocols := []string{"auto", config.ProtocolOpenAIChat, config.ProtocolAnthropicMessages, config.ProtocolOpenAIResponses}
 	protocolDefault := "auto"
@@ -66,53 +69,26 @@ func askWizardModelConfig(provider, defaultURL, defaultModel, urlHelp string, lo
 	answers.ApiURL = strings.TrimSpace(answers.ApiURL)
 	answers.ApiKey = strings.TrimSpace(answers.ApiKey)
 	sameConnection := sameProvider && strings.TrimRight(answers.ApiURL, "/") == savedURL
-	if sameConnection && answers.ApiKey == "" && !strings.EqualFold(savedKey, "none") {
+	if sameConnection && answers.ApiKey == "" {
 		answers.ApiKey = savedKey
 	}
-	if local {
-		defaultModel = ""
+	if strings.EqualFold(answers.ApiKey, "none") {
+		answers.ApiKey = ""
 	}
-	if sameConnection && savedModel != "" && (!local || viper.InConfig("model_name") || viper.InConfig("models")) {
-		defaultModel = savedModel
-	}
-	keyForCatalog := answers.ApiKey
-	if strings.EqualFold(keyForCatalog, "none") {
-		keyForCatalog = ""
+	// A fresh profile has provider defaults too. Only an explicitly
+	// configured model at the same endpoint should survive a catalog mismatch.
+	retain := ""
+	if sameConnection && (viper.InConfig("model_name") || viper.InConfig("models")) {
+		retain = savedModel
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	var ids []string
-	var catalog []modelservice.Model
-	var catalogErr error
-	request := config.Config{Provider: provider, APIProtocol: answers.Protocol, ApiURL: answers.ApiURL, ApiKey: keyForCatalog, ControllerProxy: config.GlobalConfig.ControllerProxy}
-	if local && provider != "lmstudio" && provider != "llamacpp" {
-		ids, catalogErr = config.DiscoverLocalModels(ctx, answers.ApiURL, keyForCatalog)
-	} else {
-		catalog, catalogErr = request.ListModelCatalog(ctx)
-		for _, model := range catalog {
-			ids = append(ids, model.ID)
-		}
-	}
+	request := config.Config{Provider: provider, APIProtocol: answers.Protocol, ApiURL: answers.ApiURL, ApiKey: answers.ApiKey, ControllerProxy: config.GlobalConfig.ControllerProxy}
+	prompt, catalog, hint := wizardModelPrompt(ctx, request, defaultModel, retain)
 	cancel()
-	if len(ids) > 0 {
-		fmt.Printf("%s服务端返回 %d 个可用模型。选择时按 Tab 查看。\n", ui.Prefix("✅", "[OK]"), len(ids))
-		_, listed := modelservice.FindCatalogModel(catalog, defaultModel)
-		if !listed && !slices.Contains(ids, defaultModel) {
-			defaultModel = ""
-			if len(ids) == 1 {
-				defaultModel = ids[0]
-			}
-		}
-	} else if catalogErr != nil {
-		fmt.Printf("%s暂时无法读取模型目录（%v）。可以手动填写 Model ID。\n", ui.Prefix("⚠️", "[WARN]"), catalogErr)
-	} else {
-		fmt.Printf("%s该地址未列出可用于对话的模型。可以手动填写 Model ID。\n", ui.Prefix("ℹ️", "[INFO]"))
+	if activeWizard == nil || !activeWizard.replaying() {
+		fmt.Println(hint)
 	}
-	if err := askOne(&survey.Input{
-		Message: ui.Prefix("🧠", "[MODEL]") + "模型名称（选择账号实际可用型号）:",
-		Default: defaultModel,
-		Suggest: wizardModelSuggestions(provider, ids...),
-		Help:    "按 Tab 查看候选，也可以填写服务商控制台给出的 Model ID。",
-	}, &answers.ModelName, survey.WithValidator(survey.Required)); err != nil {
+	if err := askOne(prompt, &answers.ModelName, survey.WithValidator(validateWizardModelID)); err != nil {
 		return answers, modelservice.Model{}, err
 	}
 	answers.ModelName = strings.TrimSpace(answers.ModelName)
@@ -152,4 +128,91 @@ func askWizardModelConfig(provider, defaultURL, defaultModel, urlHelp string, lo
 		}
 	}
 	return answers, selected, nil
+}
+
+func wizardModelPrompt(ctx context.Context, request config.Config, preset, saved string) (*survey.Input, []modelservice.Model, string) {
+	provider := request.Provider
+	local := config.IsLocalProvider(provider)
+	if local {
+		preset = "" // Only this installation knows which models are loaded.
+	}
+	var ids []string
+	var catalog []modelservice.Model
+	var err error
+	if local && provider != "lmstudio" && provider != "llamacpp" {
+		ids, err = config.DiscoverLocalModels(ctx, request.ApiURL, request.ApiKey)
+	} else {
+		catalog, err = request.ListModelCatalog(ctx)
+		for _, model := range catalog {
+			ids = append(ids, model.ID)
+		}
+	}
+	prompt := &survey.Input{
+		Message: ui.Prefix("🧠", "[MODEL]") + "模型名称（Model ID）:",
+		Default: firstNonEmptyString(saved, preset),
+		Help:    "可直接输入完整的模型 ID，包括自定义部署名或别名。",
+	}
+	recommended := config.ProviderModelSuggestions(provider)
+	if len(ids) == 0 {
+		hint := wizardModelCatalogHint(err)
+		if len(recommended) > 0 && !local {
+			prompt.Suggest = wizardModelSuggestions(provider, recommended...)
+			hint += "按 Tab 查看内置候选（未验证账号权限），也可手动填写。"
+		} else {
+			hint += "请手动填写模型 ID。"
+		}
+		return prompt, catalog, hint
+	}
+
+	hint := fmt.Sprintf("%s服务端列出 %d 个模型，按 Tab 查看或输入关键词后按 Tab 筛选。", ui.Prefix("ℹ️", "[INFO]"), len(ids))
+	listedID := prompt.Default
+	if model, ok := modelservice.FindCatalogModel(catalog, listedID); ok {
+		listedID = model.ID // Keep the user's alias in the actual request.
+	}
+	if !slices.Contains(ids, listedID) {
+		switch {
+		case saved != "":
+			hint += "已保存的 ID 未在目录中列出，回车保留。"
+		case len(ids) == 1:
+			prompt.Default = ids[0]
+		default:
+			prompt.Default = ""
+		}
+	}
+	// The server list is authoritative for Tab. Rank exact matches first and
+	// keep the remaining order, including case-sensitive deployment names.
+	rank := make(map[string]int, len(recommended)+1)
+	for i, id := range recommended {
+		rank[id] = len(recommended) - i
+	}
+	rank[listedID] = len(recommended) + 1
+	slices.SortStableFunc(ids, func(a, b string) int { return rank[b] - rank[a] })
+	prompt.Suggest = wizardModelSuggestions(provider, ids...)
+	return prompt, catalog, hint
+}
+
+func wizardModelCatalogHint(err error) string {
+	if err == nil {
+		return ui.Prefix("ℹ️", "[INFO]") + "服务端未列出对话模型。"
+	}
+	// A failed local request can contain a private endpoint in its URL.
+	var requestErr *url.Error
+	reason := err.Error()
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "请求超时"
+	case errors.As(err, &requestErr):
+		reason = "请检查服务地址和网络连接"
+	case strings.Contains(reason, "HTTP 401"), strings.Contains(reason, "HTTP 403"):
+		reason += "，请检查密钥和目录权限"
+	}
+	return ui.Prefix("⚠️", "[WARN]") + "无法读取模型目录（" + reason + "）。"
+}
+
+func validateWizardModelID(value interface{}) error {
+	id, ok := value.(string)
+	if !ok || strings.TrimSpace(id) == "" || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+		return fmt.Errorf("请填写非空的模型 ID，不能含换行或控制字符")
+	}
+	return nil
 }

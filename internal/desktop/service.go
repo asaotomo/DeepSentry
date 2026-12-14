@@ -22,6 +22,7 @@ import (
 type State struct {
 	Driver     string `json:"driver"`
 	Ready      bool   `json:"ready"`
+	QueryReady bool   `json:"query_ready,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	X          int    `json:"x"`
 	Y          int    `json:"y"`
@@ -89,32 +90,33 @@ func (e *Element) UnmarshalJSON(data []byte) error {
 }
 
 type Request struct {
-	Action            string `json:"action"`
-	X                 int    `json:"x,omitempty"`
-	Y                 int    `json:"y,omitempty"`
-	ToX               int    `json:"to_x,omitempty"`
-	ToY               int    `json:"to_y,omitempty"`
-	Button            string `json:"button,omitempty"`
-	Text              string `json:"text,omitempty"`
-	Key               string `json:"key,omitempty"`
-	Amount            int    `json:"amount,omitempty"`
-	Path              string `json:"path,omitempty"`
-	HasPoint          bool   `json:"has_point,omitempty"`
-	ElementIndex      int    `json:"element_index,omitempty"`
-	ElementPath       string `json:"element_path,omitempty"`
-	ExpectRole        string `json:"expect_role,omitempty"`
-	ExpectName        string `json:"expect_name,omitempty"`
-	ExpectValue       string `json:"expect_value,omitempty"`
-	ExpectIdentity    string `json:"expect_identity,omitempty"`
-	ExpectDescription string `json:"expect_description,omitempty"`
-	ExpectFrame       [4]int `json:"expect_frame"`
-	ExpectAppID       string `json:"expect_app_id,omitempty"`
-	ExpectWindowID    string `json:"expect_window_id,omitempty"`
-	Role              string `json:"role,omitempty"`
-	MatchMode         string `json:"match_mode,omitempty"`
-	Limit             int    `json:"limit,omitempty"`
-	MaxNodes          int    `json:"max_nodes,omitempty"`
-	Norm1000          bool   `json:"-"`
+	Action            string        `json:"action"`
+	X                 int           `json:"x,omitempty"`
+	Y                 int           `json:"y,omitempty"`
+	ToX               int           `json:"to_x,omitempty"`
+	ToY               int           `json:"to_y,omitempty"`
+	Button            string        `json:"button,omitempty"`
+	Text              string        `json:"text,omitempty"`
+	Key               string        `json:"key,omitempty"`
+	Amount            int           `json:"amount,omitempty"`
+	Path              string        `json:"path,omitempty"`
+	HasPoint          bool          `json:"has_point,omitempty"`
+	ElementIndex      int           `json:"element_index,omitempty"`
+	ElementPath       string        `json:"element_path,omitempty"`
+	ExpectRole        string        `json:"expect_role,omitempty"`
+	ExpectName        string        `json:"expect_name,omitempty"`
+	ExpectValue       string        `json:"expect_value,omitempty"`
+	ExpectIdentity    string        `json:"expect_identity,omitempty"`
+	ExpectDescription string        `json:"expect_description,omitempty"`
+	ExpectFrame       [4]int        `json:"expect_frame"`
+	ExpectAppID       string        `json:"expect_app_id,omitempty"`
+	ExpectWindowID    string        `json:"expect_window_id,omitempty"`
+	Role              string        `json:"role,omitempty"`
+	MatchMode         string        `json:"match_mode,omitempty"`
+	Limit             int           `json:"limit,omitempty"`
+	MaxNodes          int           `json:"max_nodes,omitempty"`
+	QueryWait         time.Duration `json:"-"`
+	Norm1000          bool          `json:"-"`
 }
 type Backend interface {
 	Status(context.Context) (State, error)
@@ -172,9 +174,10 @@ type AimPoint struct {
 	Space string `json:"space"`
 }
 type seenAction struct {
-	digest [32]byte
-	result Result
-	at     time.Time
+	digest        [32]byte
+	result        Result
+	observationID string
+	at            time.Time
 }
 
 // Observations are single-use and expire after 60 seconds, so a receipt older
@@ -196,6 +199,17 @@ func (s *Service) pruneSeen() {
 			delete(s.seen, key)
 		}
 	}
+}
+
+func (s *Service) remember(key string, digest [32]byte, result Result) {
+	// A receipt can only replay the current frame. Keeping previous element
+	// trees here would retain thousands of windows' names and text values.
+	entry := seenAction{digest: digest, result: result, at: s.now()}
+	if obs := result.Observation; obs != nil {
+		entry.observationID = obs.ID
+		entry.result.Observation = nil
+	}
+	s.seen[key] = entry
 }
 
 type Service struct {
@@ -242,11 +256,7 @@ func (s *Service) SelfCheck(ctx context.Context) Result {
 	if !status.OK || status.State == nil || !status.State.Ready {
 		return status
 	}
-	shot := s.Call(ctx, session, map[string]string{"action": "observe"})
-	if shot.Observation != nil {
-		_ = os.Remove(shot.Observation.Path)
-	}
-	_ = s.Call(ctx, session, map[string]string{"action": "release"})
+	shot := s.call(ctx, session, map[string]string{"action": "observe"}, true)
 	if !shot.OK {
 		shot.State = status.State
 		shot.Category = "capture_failed"
@@ -270,18 +280,10 @@ func sameDesktop(a, b State) bool {
 	if a.Ready != b.Ready || a.Driver != b.Driver || a.Surface != b.Surface || a.X != b.X || a.Y != b.Y || a.Width != b.Width || a.Height != b.Height {
 		return false
 	}
-	if a.AppID != "" && b.AppID != "" {
-		if a.AppID != b.AppID {
-			return false
-		}
-		// Titles change with unread counts; the window number does not.
-		// Without it on either side, fall back to app identity only.
-		if a.WindowID != "" && b.WindowID != "" {
-			return a.WindowID == b.WindowID
-		}
-		return true
+	if a.AppID != b.AppID || a.WindowID != b.WindowID || a.QueryReady != b.QueryReady {
+		return false
 	}
-	if a.Driver == "windows-sendinput" && b.Driver == "windows-sendinput" {
+	if a.Driver == "windows-sendinput" {
 		// The helper reports HWND:title. Document titles can change without a
 		// foreground switch; compare the stable HWND and keep rejecting new windows.
 		ah, aok := windowsForegroundHandle(a.Foreground)
@@ -290,7 +292,8 @@ func sameDesktop(a, b State) bool {
 			return ah == bh
 		}
 	}
-	return a.Foreground == b.Foreground && a.Reason == b.Reason && a.AppID == b.AppID
+	// The window title may change even though the process is the same.
+	return a.AppID != "" || (a.Foreground == b.Foreground && a.Reason == b.Reason)
 }
 
 func windowsForegroundHandle(foreground string) (string, bool) {
@@ -484,6 +487,10 @@ func failure(category string, err error) Result {
 	return Result{Category: category, Error: err.Error(), RetrySafe: true}
 }
 func (s *Service) Call(parent context.Context, session string, args map[string]string) Result {
+	return s.call(parent, session, args, false)
+}
+
+func (s *Service) call(parent context.Context, session string, args map[string]string, probeOnly bool) Result {
 	action := strings.ToLower(strings.TrimSpace(args["action"]))
 	if session == "" {
 		return failure("missing_session", fmt.Errorf("desktop control requires an identified local session"))
@@ -519,6 +526,11 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 	}
 	if action == "status" || action == "apps" {
 		state, err := s.backend.Status(ctx)
+		// Once a lock or a different window has been observed, returning to
+		// the same app cannot make an earlier screenshot current again.
+		if s.observation != nil && (err != nil || !sameDesktop(state, s.observation.State)) {
+			s.observation = nil
+		}
 		if err != nil {
 			return failure("unavailable", err)
 		}
@@ -562,7 +574,7 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 	if stopped {
 		return failure("stopped", fmt.Errorf("desktop input stopped; explicit resume then a fresh observe is required"))
 	}
-	if s.owner != "" && s.owner != session {
+	if s.owner != "" && (probeOnly || s.owner != session) {
 		return failure("desktop_owned", fmt.Errorf("desktop belongs to another session; release it there first"))
 	}
 	if action == "wait" {
@@ -571,6 +583,12 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 	if action == "observe" {
 		if err := s.lockDesktop(); err != nil {
 			return failure("desktop_owned", err)
+		}
+		if probeOnly {
+			// A diagnostic never owns input. Release only the file lock, since
+			// backend.Release would synthesize mouse-up and key-up events.
+			defer s.unlockDesktop()
+			return s.capture(ctx, true)
 		}
 		res := s.observe(ctx)
 		if !res.OK && s.owner == "" {
@@ -583,7 +601,7 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 		return res
 	}
 	if action == "query" {
-		return s.query(ctx, session, args)
+		return s.query(ctx, session, args, probeOnly)
 	}
 	req, err := parseRequest(args)
 	if err != nil {
@@ -602,12 +620,13 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 		}
 		res := previous.result
 		res.Replayed = true
-		if obs := res.Observation; obs != nil && (s.observation == nil || s.observation.ID != obs.ID || s.now().Sub(obs.At) > 60*time.Second) {
-			// The input receipt remains valid; its old screenshot is not a new
-			// observation and must not replace the model's more recent frame.
-			res.Observation = nil
-			res.Aim = nil
-			res.ObservationRequired = true
+		if previous.observationID != "" {
+			if obs := s.observation; obs != nil && obs.ID == previous.observationID && s.now().Sub(obs.At) <= 60*time.Second {
+				res.Observation = obs
+			} else {
+				res.Aim = nil
+				res.ObservationRequired = true
+			}
 		}
 		return res
 	}
@@ -624,9 +643,11 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 	}
 	state, err := s.backend.Status(ctx)
 	if err != nil {
+		s.observation = nil
 		return failure("unavailable", err)
 	}
 	if !state.Ready {
+		s.observation = nil
 		return failure("unavailable", fmt.Errorf("%s", state.Reason))
 	}
 	if s.now().Sub(obs.At) > 60*time.Second {
@@ -656,7 +677,7 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 	}
 	// Reserve the id before touching the desktop, and consume the observation.
 	uncertain := Result{Category: "input_uncertain", Error: "input may have been delivered; observe before any new action", DeliveryUncertain: true, RetrySafe: false}
-	s.seen[key] = seenAction{digest, uncertain, s.now()}
+	s.remember(key, digest, uncertain)
 	s.observation = nil
 	if err = s.audit(session, id, req.Action, "attempt"); err != nil {
 		delete(s.seen, key)
@@ -670,7 +691,7 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 			err = fmt.Errorf("stopped")
 		}
 		res := failure("cancelled_before_input", fmt.Errorf("%v; no input was sent, but the screenshot is used up: observe again and use a new action_id", err))
-		s.seen[key] = seenAction{digest, res, s.now()}
+		s.remember(key, digest, res)
 		return res
 	}
 	err = s.backend.Input(ctx, req)
@@ -708,14 +729,17 @@ func (s *Service) Call(parent context.Context, session string, args map[string]s
 		}
 	}
 	s.renewLease()
-	s.seen[key] = seenAction{digest, res, s.now()}
 	if err := s.audit(session, id, req.Action, res.Category); err != nil {
 		res.Error += "; audit completion failed: " + err.Error()
-		s.seen[key] = seenAction{digest, res, s.now()}
 	}
+	s.remember(key, digest, res)
 	return res
 }
 func (s *Service) observe(ctx context.Context) Result {
+	return s.capture(ctx, false)
+}
+
+func (s *Service) capture(ctx context.Context, probeOnly bool) Result {
 	// A failed refresh must never leave the previous frame actionable.
 	s.observation = nil
 	before, err := s.backend.Status(ctx)
@@ -753,17 +777,17 @@ func (s *Service) observe(ctx context.Context) Result {
 	if err != nil {
 		return failure("artifact_failed", err)
 	}
-	keep := false
-	defer func() {
-		if !keep {
-			_ = os.Remove(path)
-		}
-	}()
 	// Restrict access before the backend writes any screen contents.
 	reserved, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return failure("artifact_failed", err)
 	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(path)
+		}
+	}()
 	if err = reserved.Close(); err != nil {
 		return failure("artifact_failed", err)
 	}
@@ -790,6 +814,13 @@ func (s *Service) observe(ctx context.Context) Result {
 	if !sameDesktop(before, after) {
 		return failure("desktop_changed", fmt.Errorf("desktop changed during capture; observe again"))
 	}
+	if probeOnly {
+		if err := os.Remove(path); err != nil {
+			return failure("artifact_failed", fmt.Errorf("remove diagnostic screenshot: %w", err))
+		}
+		cleanup = false
+		return Result{OK: true, RetrySafe: true}
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return failure("artifact_failed", err)
@@ -809,8 +840,11 @@ func (s *Service) observe(ctx context.Context) Result {
 	if !sameDesktop(after, final) {
 		return failure("desktop_changed", fmt.Errorf("desktop changed during element collection; observe again"))
 	}
+	if err := ctx.Err(); err != nil {
+		return failure("cancelled", err)
+	}
 	s.observation = obs
-	keep = true
+	cleanup = false
 	return Result{OK: true, Observation: obs, RetrySafe: true}
 }
 func parseRequest(args map[string]string) (Request, error) {

@@ -29,6 +29,9 @@ func ValidateRuntimeConfig(cfg Config) error {
 			return fmt.Errorf("%s 必须是 0-1000", key)
 		}
 	}
+	if cfg.ExecutionBudget.SubagentConcurrency < 0 || cfg.ExecutionBudget.SubagentConcurrency > 12 {
+		return fmt.Errorf("execution_budget.subagent_concurrency 须为 1–12，0 使用默认值")
+	}
 	if cfg.ExecutionBudget.TotalSteps < 0 || cfg.ExecutionBudget.TotalSteps > 10000 {
 		return fmt.Errorf("execution_budget.total_steps 必须是 0-10000")
 	}
@@ -80,14 +83,19 @@ func ValidateRuntimeConfig(cfg Config) error {
 	default:
 		return fmt.Errorf("api_protocol=%q 无效；可选 auto|%s|%s|%s", cfg.APIProtocol, ProtocolOpenAIChat, ProtocolAnthropicMessages, ProtocolOpenAIResponses)
 	}
-	if strings.TrimSpace(cfg.ModelName) == "" {
+	if strings.TrimSpace(cfg.ModelName) == "" && len(cfg.Models) == 0 {
+		if IsLocalProvider(cfg.Provider) || provider == "openrouter" {
+			return fmt.Errorf("请填写服务实际提供的 model_name，可运行 --init 查看可用模型")
+		}
 		return fmt.Errorf("model_name 不能为空")
 	}
 	if math.IsNaN(cfg.Temperature) || cfg.Temperature < 0 || cfg.Temperature > 2 {
 		return fmt.Errorf("temperature 必须在 0~2 之间")
 	}
-	if err := validateHTTPURL("api_url", cfg.ApiURL); err != nil {
-		return err
+	if cfg.ApiURL != "" || len(cfg.Models) == 0 {
+		if err := validateHTTPURL("api_url", cfg.ApiURL); err != nil {
+			return err
+		}
 	}
 	profile := strings.ToLower(strings.TrimSpace(cfg.ModelProfile))
 	if profile != "" && profile != "auto" && profile != ModelProfileCompact && profile != ModelProfileBalanced && profile != ModelProfileFull {

@@ -191,7 +191,7 @@ func (s *Service) sendQQ(ctx context.Context, c config.ChatChannel, m Message, t
 	}
 	body := map[string]any{"content": text, "msg_type": 0, "msg_id": m.ID, "msg_seq": seq}
 	_, err = apiJSON(ctx, s.client, "POST", qqAPIBase+path, map[string]string{"Authorization": "QQBot " + token}, body)
-	if err == nil || m.ID == "" || !qqPassiveWindowGone(err) {
+	if err == nil || m.ID == "" || !definiteReplyRejection(err) {
 		return err
 	}
 	// The passive reply window (group and C2C, 60 min since 2026-11-17) expired. Retry once
@@ -203,15 +203,4 @@ func (s *Service) sendQQ(ctx context.Context, c config.ChatChannel, m Message, t
 		return aerr
 	}
 	return nil
-}
-
-// qqPassiveWindowGone reports whether err is a definite API rejection (not a
-// network-uncertain or transient 429/5xx failure), which for a passive reply
-// almost always means the msg_id window has closed.
-func qqPassiveWindowGone(err error) bool {
-	var pe *platformError
-	if errors.As(err, &pe) {
-		return !pe.Uncertain && !pe.Retryable
-	}
-	return err != nil
 }

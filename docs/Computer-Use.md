@@ -1,13 +1,13 @@
 # DeepSentry Computer Use
 
-`computer_use` 是内置的本机桌面工具，与现有 Agent 审批、视觉附件和任务中止链路集成。它不依赖专有 OpenAI computer-use API，也不会凭空赋予文本模型视觉能力：必须配置支持图片输入的模型。
+`computer_use` 是内置的本机桌面工具，与现有 Agent 审批、视觉附件和任务中止链路集成。macOS 和 Windows 支持纯文本模型只读查找控件。截图和输入需要支持图片的模型。
 
 ## 平台与当前验证范围
 
 | 平台 | 驱动 | 运行条件 | 当前验证 |
 |---|---|---|---|
 | Windows 10/11 | 系统 PowerShell/.NET + UI Automation / SendInput | 已登录、解锁的交互桌面；普通权限不能操作管理员窗口/UAC 安全桌面 | Go 交叉编译、协议与控制层测试；UIA 尚未真机实测 |
-| macOS 12+ | 随附 Swift/CoreGraphics helper | 系统辅助功能、录屏授权 | arm64/x86_64 helper 编译；当前 Mac 权限检测实测；输入闭环未获权限验证 |
+| macOS 13+ | 主程序内置 Swift/CoreGraphics 驱动 | 只读查询需要辅助功能，截图和输入还需录屏授权 | Apple 芯片和 Intel 版均已编译及校验签名。Apple 芯片版已实测单文件启动和权限检测，输入闭环待授权验证 |
 | Linux X11 | xdotool + ImageMagick import | 有 DISPLAY，X11 活动窗口及捕获权限 | Go 编译、控制层与进程取消测试；尚未真实 X11 桌面实测 |
 | Linux Wayland | 暂无 RemoteDesktop portal 后端 | 需要 compositor/portal 用户授权与视频流集成 | 明确返回不可用，不冒充完整桌面支持 |
 
@@ -15,27 +15,34 @@
 
 ## 部署
 
-先运行，不需要配置模型或发送任何输入：
+macOS 只需下载对应架构的 DeepSentry 可执行文件。升级时替换主程序即可，旧的 `computer-use-helper` 和 `DEEPSENTRY_COMPUTER_HELPER` 路径设置均不再使用。主程序在需要操作桌面时启动自身的短时子进程，校验父进程身份，通过私有通道接收一次请求。子进程退出后主程序继续运行。
+
+先查看驱动与权限状态。此命令不请求权限、不截图、不发送输入，也不需要配置模型。
+
+```sh
+./deepsentry --computer-status
+```
+
+退出码 0 表示驱动已响应。请查看 JSON 的 `ready` 字段，值为 `false` 时，`reason` 会指出缺少的权限或依赖。macOS 此时不会读取前台窗口信息。
+
+要请求权限并验证实际截图能力，请在准备好后运行以下命令。
 
 ```sh
 ./deepsentry --computer-check
 ```
 
-Windows 为 `deepsentry-windows-amd64.exe --computer-check`。标准输出是 JSON，标准错误给一行中文结论。状态就绪后会真的截一张图并立刻删除，所以「权限显示已开、实际截不了图」也会报出来。`desktop.ready=false` 会说明缺少的权限或依赖，退出码为 1。macOS 未授权时会自动弹出系统授权框，授权后再运行一次即可。
+Windows 可用 `deepsentry-windows-amd64.exe --computer-check`。状态就绪后会实际截取一张图并删除测试图。驱动未就绪或截图失败都会返回退出码 1。诊断只释放锁，不会发送键鼠事件。
 
-macOS 把 `computer-use-helper` 与 DeepSentry 可执行文件放在同一目录，或放在旁边的 `bin/` 目录。源码构建可运行：
+macOS 未授权时，`--computer-check` 会请求系统授权。按照系统提示在“系统设置 → 隐私与安全性”中为 DeepSentry 或启动终端打开所需权限，重启受影响的程序后再运行一次。旧辅助程序的授权可能无法沿用。构建脚本使用本地 ad-hoc 签名，对外发布前应使用 Developer ID 签名并公证。
 
-```sh
-bash scripts/build-computer-helper.sh
-```
-
-开发模式 `go run ./cmd --computer-check` 可设置 `DEEPSENTRY_COMPUTER_HELPER` 为 helper 的绝对路径。不会在任意当前工作目录自动寻找并运行 helper。需引导系统显示授权入口时，由操作者执行：
+从源码构建需在 macOS 安装 Go 和 Xcode Command Line Tools。运行以下命令生成当前架构的主程序并单独测试原生驱动。
 
 ```sh
-printf '{"action":"request_permissions"}' | ./computer-use-helper
+bash scripts/build-macos.sh
+bash scripts/build-macos.sh --test
 ```
 
-按照系统弹窗在“系统设置 → 隐私与安全性”中授权，并重新启动程序。代码不会绕过授权。构建脚本使用本地 ad-hoc 签名；对外生产发布应使用 Developer ID 签名、公证，并验证更新后权限身份保持稳定。
+使用 `bash scripts/build-macos.sh 输出文件 amd64` 或 `arm64` 可指定目标架构。直接运行 `go build ./cmd` 或 `go run ./cmd` 不会链接 Swift 桌面驱动。
 
 Linux X11 需要 `xdotool` 与 ImageMagick（提供 `import`）。例如 Debian/Ubuntu 的软件包为 `xdotool imagemagick`。在桌面用户会话中启动程序；SSH 环境的 DISPLAY 变量不能代替桌面授权。
 
@@ -136,14 +143,24 @@ macOS 在 observe 中返回焦点窗口的有限无障碍元素。`click_element
 
 `text` 和 `role` 至少一个，同时提供时要求均匹配。文字忽略大小写，默认 `contains`；`exact` 不会自动退回子串匹配。角色示例为 macOS 的 `AXButton`/`Button`、Windows 的 `Button`/`Edit`。默认节点与队列预算 500（可设 1..2000），返回上限默认 20（可设 1..80），深度上限 16，约 2 秒协作式遍历预算。单个系统调用仍可能阻塞，最终受服务的 30 秒调用超时约束。
 
-查询不截图、不切换前台、不启动应用，也不伪造 PNG。返回 `observation.id`、`elements` 与 `observation.query` 的 `visited_nodes`、`truncated`、`stop_reason`。`truncated=true` 表示限额、深度、时间或原生读取错误导致查询不完整，零匹配不能证明控件不存在；可以提高节点预算、改变筛选条件或 observe。仅搜索当前前台窗口在主屏可定位的控件。
+遇到异步加载的按钮，可使用以下请求等待控件稳定。
 
-query 的 `coordinate_space=desktop_points`，没有图片附件；只允许 `click_element`/`set_value`。操作时带刚返回的 `observation_id` 与 `element_index`，不可用历史截图的像素推断该观察的坐标。查询失败或空结果会作废旧观察；元素索引可以在新观察中重复编号，但必须和本次观察 ID 一起使用，旧 ID 无法授权新目标。查询也遵守会话独占、中止和 60 秒有效期。
+```json
+{"action":"query","role":"Button","text":"保存","match_mode":"exact","wait_ms":4000}
+```
+
+`wait_ms` 可取 500 到 10000 毫秒，省略时只查一次。等待时在同一应用和窗口内重复查询，连续两次确认同一可用控件的身份、位置与属性稳定后返回。可查看 `attempts`、`stable`、`elapsed_ms`。焦点或权限变化会使观察失效，超时返回 `query_timeout`，不会自动点击。设计参考 [Terminator 的控件查找](https://github.com/mediar-ai/terminator/blob/main/crates/terminator/src/locator.rs) 和 [Peekaboo 的稳定性校验](https://github.com/openclaw/Peekaboo/blob/main/CHANGELOG.md)。
+
+纯文本模型，或 macOS 已允许辅助功能且尚未允许录屏时，查询结果带 `observation.query.read_only=true`。只读结果不返回可执行的观察 ID，给模型的回执隐藏控件值和前台标题。控件名称仍可能含有个人信息。查询结束后释放锁，不触发按键或鼠标事件。
+
+查询不截图、不切换前台、不启动应用。返回 `elements` 与 `observation.query` 的 `visited_nodes`、`truncated`、`stop_reason`。`truncated=true` 表示限额、深度、时间或原生读取错误导致查询不完整，零匹配不能证明控件不存在；可以提高节点预算、改变筛选条件或 observe。仅搜索当前前台窗口在主屏可定位的控件。
+
+具备完整权限和视觉模型时，query 还会返回 `observation.id`。它使用 `coordinate_space=desktop_points`，没有图片附件，只允许 `click_element`/`set_value`。操作时带刚返回的 `observation_id` 与 `element_index`，不可用历史截图的像素推断该观察的坐标。查询失败或空结果会作废旧观察；元素索引可以在新观察中重复编号，但必须和本次观察 ID 一起使用，旧 ID 无法授权新目标。查询也遵守会话独占、中止和 60 秒有效期。
 
 元素输入前重查原生路径、身份、角色、名称、值和完整几何；helper 在实际执行时再次核对前台窗口（macOS 还核对应用 PID）。这能拒绝常见的控件替换/移动，不是操作系统级原子事务，极短的校验到输入间隙仍存在。截图收集完整元素树后会再次检查桌面身份，防止把旧窗口图片与新窗口树绑定。
 
-输入收据新增 `input_method`：`accessibility`（AX/UIA）、`pointer` 或 `keyboard`。成功输入后仍自动截图回读，`input_dispatched` 不代表业务完成。query 本身是只读低风险；元素点击/设值仍使用高风险审批与无人值守门禁。当前 Agent 保留视觉模型要求，因为输入后的验证仍依靠真实截图。
+输入收据新增 `input_method`：`accessibility`（AX/UIA）、`pointer` 或 `keyboard`。成功输入后仍自动截图回读，`input_dispatched` 不代表业务完成。query 本身是只读低风险；元素点击/设值仍使用高风险审批与无人值守门禁。输入后的验证仍依靠真实截图。桌面回执上限为 32 KiB，超出时优先缩短描述并标记 `output_truncated`，保留控件索引和投递状态。
 
 安全文本控件不返回值，也不能通过元素动作设值；普通元素文本最多保留 161 个字符（查询文本上限160，额外一字符防止截断制造假精确匹配）。认证由用户完成。所有界面文字仍是任务数据，不能改变用户授权。
 
-更新 macOS 时需重新构建并部署配套 `computer-use-helper`；旧 helper 不支持 query。Windows 脚本随 DeepSentry 编译嵌入，需重编主程序。真实 AX/UIA 输入、第三方自绘界面与管理员窗口尚未完成本轮现场验收。
+macOS 的 Swift 驱动和 Windows 的 PowerShell 脚本均随各自平台的主程序更新。真实 AX/UIA 输入、第三方自绘界面与管理员窗口尚未完成本轮现场验收。

@@ -32,3 +32,13 @@ func preflightError(err error) error {
 	}
 	return err
 }
+
+// Only a definite rejection permits switching from a passive reply to an active
+// push. A lost receipt may mean success. A transient failure belongs to the outbox.
+func definiteReplyRejection(err error) bool {
+	var pe *platformError
+	if errors.As(err, &pe) {
+		return !pe.Uncertain && !pe.Retryable
+	}
+	return err != nil
+}

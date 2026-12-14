@@ -1,19 +1,23 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // HawkEyeToolProfile is DeepSentry's local contract for the public HawkEye
-// extension 1.0.7 / MCP Server 1.0.15 tool surface. Server annotations remain useful evidence, but this
+// extension 1.0.8 / MCP Server 1.0.15 tool surface. Server annotations remain useful evidence, but this
 // allow-list is what permits action-aware routing and approvals; an arbitrary
 // third-party MCP server cannot become trusted merely by setting readOnlyHint.
 type HawkEyeToolProfile struct {
@@ -28,7 +32,9 @@ const (
 )
 
 var hawkEyeToolProfiles = map[string]HawkEyeToolProfile{
-	"browser_navigate": {"browser", 920}, "browser_search": {"research", 870},
+	// Inventory only. Keep the conservative default risk and no routing bonus.
+	"hawkeye_fuzz_dictionary": {"unclassified", 0},
+	"browser_navigate":        {"browser", 920}, "browser_search": {"research", 870},
 	"browser_fetch": {"research", 860}, "browser_research": {"research", 850},
 	"browser_go_back": {"browser", 600}, "browser_go_forward": {"browser", 600},
 	"browser_snapshot": {"browser", 990}, "browser_find": {"browser", 900},
@@ -186,19 +192,29 @@ func hawkEyeDropsStructuredDump(name string) bool {
 func HawkEyeToolDescriptionOverlay(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "browser_click":
-		return "DeepSentry: 点最小可交互目标（内层 a/button，不要点包裹卡片）。优先传 ref/stableId；需要名称约束时加 text=无障碍名称；element 只是说明。需要精确匹配时 exact=true。也可用 snapshot 的 stableId。B站倍速不要点菜单，用 hawkeye_evaluate 设 video.playbackRate。全屏优先 press_key key=f inputMode=trusted。清晰度下拉才用 browser_select_option。"
+		return "点最小可交互目标，用本帧 ref、stableId 或单个字面 target。exact=true 必须传 text=无障碍名称，element 只作说明。默认 autoWait。双击用一次 clickCount=2，右键用 button=right。看过截图后才对元素用 position={x,y}，取值为元素内 0..1 比例。"
+	case "browser_hover":
+		return "用本帧 ref、stableId 或 target 悬停，默认等待目标可见、稳定且无遮挡。CSS 悬停菜单可请求 hoverMode=trusted，若不可用则报告限制。用 browser_wait_for 核验菜单项，再取新 ref。"
+	case "browser_type":
+		return "按 ref、stableId、可见标签 element 或单个字面 target 定位。默认替换，追加用 clear=false。保持 submit=false，提交须单独确认授权。超时先看 visibleCandidates 和最新快照，核对已填状态，避免重复追加。"
 	case "browser_press_key":
-		return "DeepSentry: 全屏按 key=f 且 inputMode=trusted（未传时会自动补 trusted）。先聚焦播放器。Chrome 使用 CDP，Firefox 使用本地原生输入；支持 inputMode=native。inputDispatched 不代表操作成功，先用 fullscreenElement 验证，验证失败不要直接重复发送。不要用 JS dispatchEvent 伪装 userActivation。"
+		return "先确认焦点，按键用 key，必要时指定本帧 ref 或 target。真实手势用 inputMode=trusted 或 native。播放器全屏用 key=f，核验 fullscreenElement。inputDispatched 后先查页面再决定下一步。"
 	case "browser_select_option":
-		return "DeepSentry: 清晰度等下拉用这个工具，value 传可见项。B站倍速不要用它，主路径是 hawkeye_evaluate 设置 video.playbackRate=2。不要点装饰箭头后盲点。"
+		return "原生和自定义下拉均可用可见字段标签 element、ref 或 target 定位。value 传可见选项，多选用 values。等待选中状态更新，避免反复点击装饰箭头。"
 	case "browser_navigate":
-		return "DeepSentry: 已知 URL 用 navigate，不要反复 tabs action=new。内网/实验环境自签证书会自动绕过浏览器拦截页；公网证书告警不会自动继续，用 browser_security 诊断。搜索页拿到 BV 链接后 navigate 到 https://www.bilibili.com/video/BV.../ ；合集第 N 集加 ?p=N。"
+		return "已知 URL 直接 navigate。默认 page_preview 只含少量控件，找不到目标时用 browser_find 或 browser_snapshot。需要同次完整观察可传 include_snapshot=true。证书告警用 browser_security 诊断。"
 	case "browser_tabs":
-		return "DeepSentry: list 不绑定。整次任务最多 new 一次；已打开的页用 select。禁止用 tabs/new 代替 navigate。"
+		return "list 只列出，select 用 tabId 绑定已有页。切换后重新取 ref。用户明确要求不打扰时才用 action=background enabled=true，在副本中重新观察，结束时 enabled=false。"
 	case "browser_snapshot":
-		return "DeepSentry: 首次 snapshot，后续优先 find 或 diff=true；boxes 仅需坐标时开。默认视口 compact 树。翻页只传 page_token=context.next_page_token（2分钟有效），不带其他参数；不要 read_file artifact。"
+		return "默认获取视口内紧凑树。扩展支持时用 interactive_only=true 列出控件，保留同名项，省略正文和表单值。后续保持相同 focus 和选项用 diff=true。缺失时用 expand_selector 或 viewport_only=false。boxes 仅用于空间判断，续页只传 page_token。"
 	case "browser_find":
-		return "DeepSentry: 大页面定位优先 find，不要把 snapshot 落盘后再 grep。翻页同样只传 page_token。"
+		return "大页面优先用 text 或 regex 二选一，按 focus 缩小范围。maxResults 优先于旧版 limit。match_count 是总量，returned_count 是返回量，truncated=true 时可细化查找。续页只传 page_token。"
+	case "browser_wait_for":
+		return "等 text 出现、textGone 消失、urlContains 命中，或等 ref/target 的 state=visible、hidden、attached、detached。text 和 textGone 同传时任一满足即返回。timeoutMs 优先于秒数 time。等待超时后读取当前状态，避免重放原动作。"
+	case "browser_scroll":
+		return "优先用 ref 或 selector 将目标滚入视口，也可按 direction 和 amount 滚动。scrollMode=auto 或 dom 适合后台，wheel 可能激活页面。懒加载后用 browser_wait_for 或相同范围的 diff 快照确认变化。"
+	case "browser_screenshot":
+		return "视口截图用于核对视觉状态。元素截图用 ref 或 selector，不能与 fullPage=true 同传。检查 scope、fullPageDegraded。width/height 是图片像素，sourceWidth/sourceHeight 是 CSS 尺寸，不能直接作为桌面坐标。"
 	case "browser_search":
 		return "DeepSentry: 新查询必须 query 或 queries；使用精确短语/site:/filetype:/排除词。maxFetches=0..7，concurrency=auto或1..7，按证据需求选择。证据不足才改写；blockedByChallenge/degraded/stale 不代表核实。翻页只传 page_token。"
 	case "browser_research":
@@ -210,7 +226,7 @@ func HawkEyeToolDescriptionOverlay(name string) string {
 	case "browser_captcha_assist":
 		return "DeepSentry: 自有/登录图验证码必须走这个工具。先 action=analyze 看放大裁图，只认大号深色前景字，忽略彩线和浅色底纹。禁止 hawkeye_evaluate 像素、禁止下载 img src、禁止点击图片（会刷新）。再 action=solve authorized=true answer=识别结果。滑块用 suggestedOffsetRatio。reCAPTCHA/hCaptcha/Turnstile 等第三方挑战只报 manual_required，让用户手过。"
 	case "browser_fill_form":
-		return "DeepSentry: 批量填表优先 fill_form，不要用 browser_type 逐项填。submit=false 先填写并核验；submit=true 会提交，涉及生产/不可逆表单时先获得用户明确授权。"
+		return "批量填表用 fields，每项以 ref、stableId、标签或单个字面 target 定位。保持 submit=false，先核验各字段状态。只补缺失项，避免回显敏感值，确认用户授权后再提交。"
 	case "browser_exam_questions":
 		return "DeepSentry: 先提取题目、选项和 frame-scoped refs，再用 browser_answer_questions 填答案，默认不会提交。cursor 用于分页，不要用 snapshot 硬抠题目。"
 	case "browser_answer_questions":
@@ -222,7 +238,7 @@ func HawkEyeToolDescriptionOverlay(name string) string {
 	case "browser_download_file":
 		return "DeepSentry: discover 只发现可下载资源；download 会启动浏览器原始下载，需要用户明确要求。成功必须以 nativeDownloadStarted=true 且返回 downloadId 为准，不要只看点击结果。"
 	case "browser_read_text":
-		return "DeepSentry: 长文按返回的 offset/分页继续读取，不要用 snapshot 抓全文或反复滚动。保留来源 URL 和可见文本边界。"
+		return "按可见文本或指定 selector 读正文。长文续页只传 page_token=context.next_page_token，保留来源 URL 和可见文本边界。"
 	case "hawkeye_evaluate":
 		return "DeepSentry: 默认 MAIN 世界，能看见页面变量。B站播放：读 paused/currentTime/playbackRate；倍速设 video.playbackRate；全屏后读 fullscreenElement；黑屏时 canvas.drawImage(video)。全屏手势仍须先 press_key f。验证码、cookie、联网请求不要走 evaluate。"
 	case "browser_bookmarks":
@@ -258,8 +274,18 @@ func HawkEyeToolDescriptionOverlay(name string) string {
 
 func hawkEyeInteractionHint(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "browser_snapshot", "browser_click", "browser_navigate", "browser_select_option", "browser_press_key", "browser_find", "hawkeye_evaluate":
-		return "[HawkEye] 精确点击: text=无障碍名 + ref，点最小可交互节点。倍速: hawkeye_evaluate 设 video.playbackRate（不要点倍速菜单；清晰度才用 browser_select_option）。全屏: press_key key=f inputMode=trusted。黑屏截图用 canvas.drawImage。翻页只传 page_token。不要 read_file snapshot artifact，不要并行连点同一页。inputDispatched=true 且 outcomeVerified!=true 时先检查页面，不能盲目重试；导航只返回预览，需要节点时另取 snapshot。"
+	case "browser_snapshot":
+		return "[HawkEye] 用当前 frame 的 ref 定位同名控件。下拉用 browser_select_option，按键用 browser_press_key。切页后更新 ref，同页动作依次执行。"
+	case "browser_find":
+		return "[HawkEye] 先核对上下文。同名目标用 focus 限定范围或取控件快照，按实际 ref 定位。"
+	case "browser_hover":
+		return "[HawkEye] 用 browser_wait_for 等待菜单项可见，再读取新控件。"
+	case "browser_wait_for":
+		return "[HawkEye] 同传 text 与 textGone 时任一满足即可返回，核对实际满足的条件。"
+	case "browser_type", "browser_fill_form", "browser_select_option":
+		return "[HawkEye] 核对字段状态，区分已填写和已提交，避免复述敏感值。"
+	case "browser_click", "browser_press_key":
+		return "[HawkEye] 用 browser_wait_for 等预期状态，或用 browser_snapshot diff=true 核验，避免重复发送。"
 	default:
 		return ""
 	}
@@ -339,92 +365,212 @@ func hawkEyeSafeEvaluate(code string) bool {
 	return allowed >= 2
 }
 
+// HawkEye 1.0.15 returns an immutable snapshot page as two text items: the
+// actual tree, then metadata duplicating structuredContent. Remove only the
+// repeated tree from a proven metadata copy. Preserve the original structured
+// elements for browser observation tracking and never trim the text page.
+func compactHawkEyePagedContent(name string, contents []sdkmcp.Content, structured any) []sdkmcp.Content {
+	if len(contents) != 2 || !hawkEyeDropsStructuredDump(name) {
+		return contents
+	}
+	body, bodyOK := contents[0].(*sdkmcp.TextContent)
+	meta, metaOK := contents[1].(*sdkmcp.TextContent)
+	payload, _ := structured.(map[string]any)
+	page, _ := payload["context"].(map[string]any)
+	if !bodyOK || !metaOK || body == nil || meta == nil || strings.TrimSpace(body.Text) == "" ||
+		page["immutable"] != true || page["payload_format"] == "json" || payload["ok"] == false {
+		return contents
+	}
+	var copyMeta map[string]any
+	if json.Unmarshal([]byte(meta.Text), &copyMeta) != nil || copyMeta["elements"] == nil {
+		return contents
+	}
+	want, err := json.Marshal(payload)
+	got, copyErr := json.Marshal(copyMeta)
+	if err != nil || copyErr != nil || !bytes.Equal(want, got) {
+		return contents
+	}
+	// Preserve frame boundaries, navigation, timing and custom diagnostics.
+	// A requested geometry view is unique evidence, so keep it alongside refs.
+	delete(copyMeta, "elements")
+	if boxes := hawkEyeElementBoxes(payload["elements"]); len(boxes) > 0 {
+		copyMeta["element_boxes"] = boxes
+	}
+	frames, _ := copyMeta["frames"].([]any)
+	for _, frame := range frames {
+		if row, ok := frame.(map[string]any); ok {
+			delete(row, "elements")
+			delete(row, "snapshot")
+		}
+	}
+	encoded, err := json.Marshal(copyMeta)
+	if err != nil {
+		return contents
+	}
+	compact := *meta
+	compact.Text = string(encoded)
+	return []sdkmcp.Content{body, &compact}
+}
+
+func hawkEyeElementBoxes(elements any) []map[string]any {
+	rows, _ := elements.([]any)
+	var boxes []map[string]any
+	for _, item := range rows {
+		row, _ := item.(map[string]any)
+		if row["secure"] == true || row["sensitive"] == true || row["type"] == "password" {
+			continue
+		}
+		coords, _ := row["box"].(map[string]any)
+		if coords == nil {
+			coords = row
+		}
+		ref := hawkEyeIdentifier(row, "ref")
+		if ref == "" || coords["x"] == nil || coords["y"] == nil {
+			continue
+		}
+		box := map[string]any{"ref": ref}
+		for _, key := range []string{"x", "y", "width", "height"} {
+			switch value := coords[key].(type) {
+			case int, int64, float64:
+				box[key] = value
+			}
+		}
+		if len(box) == 5 {
+			boxes = append(boxes, box)
+		}
+	}
+	return boxes
+}
+
+// Summary fields are separate from the page's own text. Do not repeat arbitrary
+// values, error bodies, or form contents when retaining action evidence.
 func hawkEyeStructuredSummary(name string, structured any) string {
 	if structured == nil {
 		return ""
 	}
-	raw, err := json.Marshal(structured)
-	if err != nil {
-		return ""
-	}
-	var payload map[string]any
-	if json.Unmarshal(raw, &payload) != nil {
-		return ""
-	}
-	context, _ := payload["context"].(map[string]any)
-	if context == nil && !hawkEyeDropsStructuredDump(name) {
-		return ""
-	}
-	complete := true
-	nextPageToken := ""
-	if context != nil {
-		if value, ok := context["complete"].(bool); ok {
-			complete = value
+	payload, ok := structured.(map[string]any)
+	if !ok {
+		raw, err := json.Marshal(structured)
+		if err != nil || json.Unmarshal(raw, &payload) != nil {
+			return ""
 		}
-		nextPageToken = firstNonEmptyMCP(
-			hawkEyeMapString(context, "next_page_token"),
-			hawkEyeOpaqueToken(hawkEyeMapString(context, "next_cursor")),
-		)
 	}
-	url := firstNonEmptyMCP(hawkEyeMapString(payload, "url"), nestedHawkEyeString(payload, "tab", "url"))
-	title := firstNonEmptyMCP(hawkEyeMapString(payload, "title"), nestedHawkEyeString(payload, "tab", "title"))
+	name = strings.ToLower(strings.TrimSpace(name))
+	page, _ := payload["context"].(map[string]any)
+	if page == nil && !hawkEyeDropsStructuredDump(name) && name != "browser_screenshot" && name != "browser_wait" && name != "browser_drag" {
+		return ""
+	}
+
+	const marker = "[HawkEye 摘要]"
 	var b strings.Builder
-	b.WriteString("[HawkEye 摘要]")
-	if url != "" {
-		fmt.Fprintf(&b, " url=%s", url)
-	}
-	if title != "" {
-		fmt.Fprintf(&b, " title=%s", title)
-	}
-	if ok, exists := payload["ok"]; exists {
-		fmt.Fprintf(&b, " ok=%v", ok)
-	}
-	for _, key := range []string{"inputDispatched", "outcomeVerified", "category", "error", "hint"} {
-		if value, exists := payload[key]; exists {
-			fmt.Fprintf(&b, " %s=%v", key, value)
+	b.WriteString(marker)
+	form := name == "browser_type" || name == "browser_fill_form" || name == "browser_select_option"
+	if !form {
+		tab, _ := payload["tab"].(map[string]any)
+		raw := firstNonEmptyMCP(hawkEyeString(payload, "urlAfter"), hawkEyeString(payload, "url"), hawkEyeString(tab, "url"))
+		if u, err := url.Parse(raw); err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") {
+			// The URL query, fragment and user info may contain credentials.
+			u.User, u.RawQuery, u.ForceQuery, u.Fragment = nil, "", false, ""
+			if len(u.String()) > 240 {
+				u.Path, u.RawPath = "", ""
+			}
+			fmt.Fprintf(&b, " url=%.240s", u.String())
+		}
+		if title := firstNonEmptyMCP(hawkEyeString(payload, "title"), hawkEyeString(tab, "title")); title != "" {
+			fmt.Fprintf(&b, " title=%.80q", title)
 		}
 	}
-	if payload["inputDispatched"] == true && payload["outcomeVerified"] != true {
-		b.WriteString(" （输入已发送，先检查页面状态；不要直接重复点击或按键）")
+	for _, key := range []string{"ok", "preview_complete", "interactive_only", "truncated", "inputDispatched", "outcomeVerified", "stateChanged", "routeChanged", "userActivationObserved", "matched", "fullPageDegraded"} {
+		if flag, ok := payload[key].(bool); ok {
+			fmt.Fprintf(&b, " %s=%t", key, flag)
+		}
 	}
-	fmt.Fprintf(&b, " complete=%v", complete)
-	if !complete && nextPageToken != "" && nextPageToken != "<nil>" {
-		fmt.Fprintf(&b, " next_page_token=%s （翻页只传 page_token，不要带 cursor 或其他参数）", nextPageToken)
+	for _, key := range []string{"element_count", "match_count", "returned_count", "tabId", "frameId"} {
+		switch n := payload[key].(type) {
+		case float64, int, int64:
+			fmt.Fprintf(&b, " %s=%v", key, n)
+		case json.Number:
+			if i, err := n.Int64(); err == nil {
+				fmt.Fprintf(&b, " %s=%d", key, i)
+			}
+		}
 	}
-	if count, ok := payload["element_count"]; ok {
-		fmt.Fprintf(&b, " element_count=%v", count)
+	for _, key := range []string{"category", "inputMode", "ref", "stableId"} {
+		if value := hawkEyeIdentifier(payload, key); value != "" {
+			fmt.Fprintf(&b, " %s=%s", key, value)
+		}
+	}
+	if evidence, ok := payload["eventEvidence"].(map[string]any); ok {
+		if trusted, ok := evidence["isTrusted"].(bool); ok {
+			fmt.Fprintf(&b, " eventEvidence.isTrusted=%t", trusted)
+		}
+	}
+	if candidates, ok := payload["visibleCandidates"].([]any); ok && len(candidates) > 0 {
+		fmt.Fprintf(&b, " visibleCandidates=%d", len(candidates))
+		for _, candidate := range candidates[:min(len(candidates), 3)] {
+			row, _ := candidate.(map[string]any)
+			for _, key := range []string{"ref", "stableId"} {
+				if locator := hawkEyeIdentifier(row, key); locator != "" {
+					fmt.Fprintf(&b, " [%s=%s]", key, locator)
+					break
+				}
+			}
+		}
+	}
+
+	// context.complete covers only the immutable response pages. Neither a
+	// bounded preview nor a dispatched input proves that the user's goal was met.
+	if complete, ok := page["complete"].(bool); ok {
+		fmt.Fprintf(&b, " page_complete=%t", complete)
+	}
+	if page["complete"] != true {
+		token := firstNonEmptyMCP(hawkEyeIdentifier(page, "next_page_token"), hawkEyeOpaqueToken(hawkEyeIdentifier(page, "next_cursor")))
+		if token != "" {
+			fmt.Fprintf(&b, " next_page_token=%s （续页只传 page_token）", token)
+		}
+	}
+	switch {
+	case payload["inputDispatched"] == true && payload["outcomeVerified"] != true:
+		b.WriteString(" 输入已发送，结果待核验。先检查当前页面，不要直接重复点击或按键。")
+	case payload["category"] == "extension_update_required":
+		b.WriteString(" 当前扩展未提供所需能力。核对扩展版本并重新连接，保留原动作要求。")
+	case name == "browser_wait_for" && (payload["ok"] == false || payload["matched"] == false):
+		b.WriteString(" 等待条件未获证实。用 browser_find 或相同范围的 diff 快照确认当前状态，避免重放原动作。")
+	case payload["category"] == "actionability_timeout" || payload["inputDispatched"] == false && payload["ok"] == false:
+		b.WriteString(" 先检查遮挡、焦点和控件可用性。按 visibleCandidates 或新快照重新定位。")
+	case payload["category"] == "timeout" || payload["category"] == "input_verification_failed":
+		b.WriteString(" 操作结果不确定。先只读核验当前页，不要直接重复原动作。")
+	case payload["preview_complete"] == false:
+		b.WriteString(" 仅为导航预览。用 browser_find 或 browser_snapshot 定位，无需重复导航。")
+	case name == "browser_find" && payload["truncated"] == true:
+		b.WriteString(" 匹配项未全部返回。可缩小 focus 或提高 maxResults。")
+	case payload["fullPageDegraded"] == true:
+		b.WriteString(" 本次只截取了视口，不能据此断定整页内容。")
+	}
+	if b.Len() == len(marker) {
+		return ""
 	}
 	return b.String()
 }
 
-func hawkEyeMapString(payload map[string]any, key string) string {
-	if payload == nil {
-		return ""
-	}
-	value, ok := payload[key]
-	if !ok || value == nil {
-		return ""
-	}
-	text := strings.TrimSpace(fmt.Sprint(value))
-	if text == "<nil>" {
-		return ""
-	}
-	return text
+func hawkEyeString(payload map[string]any, key string) string {
+	value, _ := payload[key].(string)
+	return strings.TrimSpace(value)
 }
 
-func nestedHawkEyeString(payload map[string]any, keys ...string) string {
-	current := any(payload)
-	for _, key := range keys {
-		obj, _ := current.(map[string]any)
-		if obj == nil {
-			return ""
-		}
-		current = obj[key]
-	}
-	if current == nil {
+// Refuse to turn a long label, field value or nested object into a locator.
+// Keep identifiers intact so an abbreviated ID can never select another node.
+func hawkEyeIdentifier(payload map[string]any, key string) string {
+	value := hawkEyeString(payload, key)
+	if len(value) > 128 {
 		return ""
 	}
-	return fmt.Sprint(current)
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_:.", r)) {
+			return ""
+		}
+	}
+	return value
 }
 
 func hawkEyeToolPromptPriorityInSet(tool *ExternalTool, all map[string]*ExternalTool) int {

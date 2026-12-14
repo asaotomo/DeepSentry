@@ -126,3 +126,65 @@ func TestDingFileTemplatesAndExpiredWebhook(t *testing.T) {
 		})
 	}
 }
+
+func TestDingLongTaskPrefersFreshWebhookAndAvoidsDuplicatePush(t *testing.T) {
+	for _, mode := range []string{"uncertain", "retryable", "rejected", "fallback-uncertain"} {
+		t.Run(mode, func(t *testing.T) {
+			s := testService(t, nil)
+			c := config.ChatChannel{Name: "ding", Platform: "dingtalk", AppID: "bot", AppSecret: "secret"}
+			m := testMessage("old", "")
+			m.ReplyURL = "https://oapi.dingtalk.com/robot/sendBySession?session=old"
+			m.ReplyExpires = 1
+			fresh := testMessage("fresh", "")
+			fresh.ReplyURL = "https://oapi.dingtalk.com/robot/sendBySession?session=fresh"
+			s.noteReplyContextLocked(c, owner(c, fresh), fresh)
+			var webhooks, active int
+			s.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/robot/sendBySession":
+					webhooks++
+					if r.URL.Query().Get("session") != "fresh" {
+						t.Fatal("used expired webhook")
+					}
+					switch mode {
+					case "uncertain":
+						return nil, io.ErrUnexpectedEOF
+					case "retryable":
+						resp := jsonResponse(map[string]int{"code": 1})
+						resp.StatusCode = 429
+						return resp, nil
+					default:
+						return jsonResponse(map[string]int{"errcode": 1}), nil
+					}
+				case "/v1.0/oauth2/accessToken":
+					return jsonResponse(map[string]string{"accessToken": "token"}), nil
+				default:
+					active++
+					if mode == "fallback-uncertain" {
+						return nil, io.ErrUnexpectedEOF
+					}
+					return jsonResponse(map[string]string{"processQueryKey": "accepted"}), nil
+				}
+			})}
+			err := s.sendChunk(context.Background(), c, m, "done")
+			if webhooks != 1 {
+				t.Fatalf("webhooks=%d", webhooks)
+			}
+			pe, _ := err.(*platformError)
+			switch mode {
+			case "rejected":
+				if err != nil || active != 1 {
+					t.Fatalf("expected a single successful active push: active=%d err=%v", active, err)
+				}
+			case "fallback-uncertain":
+				if pe == nil || !pe.Uncertain || active != 1 {
+					t.Fatalf("lost uncertain active receipt: active=%d err=%v", active, err)
+				}
+			default:
+				if pe == nil || pe.Uncertain != (mode == "uncertain") || pe.Retryable != (mode == "retryable") || active != 0 {
+					t.Fatalf("unexpected retry: active=%d err=%v", active, err)
+				}
+			}
+		})
+	}
+}

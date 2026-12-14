@@ -40,6 +40,7 @@ type SubAgentRunner struct {
 	CheckpointParent *CheckpointStore
 	CheckpointKey    string // stable key supplied when resuming a saved child
 	Parent           *DeepAgent
+	lease            *executionLease
 }
 
 type commandRiskReviewer func(collector.SystemContext, string, string) (string, string, bool)
@@ -49,6 +50,28 @@ var makeSubAgentRunner = func(parent *DeepAgent) *SubAgentRunner {
 }
 
 var subAgentRunSequence atomic.Uint64
+
+// Keep the compact progress report separate from the next model turn. A
+// desktop receipt and a paginated browser snapshot both contain live targets
+// that cannot be reconstructed from the first 4 KB of the report.
+func (a *DeepAgent) subAgentFeedback(action AgentAction, redacted string) (summary, history string) {
+	const summaryLimit = 4000
+	if len(redacted) <= summaryLimit {
+		return redacted, redacted
+	}
+	summary = safeUTF8BytePrefix(redacted, summaryLimit) + "\n...(输出已截断)..."
+	if action.Type == ActionTool {
+		if action.ToolName == "computer_use" && len(redacted) <= computerUseInlineLimit {
+			return summary, redacted
+		}
+		if a.isHawkEyeTool(action.ToolName) {
+			// Fits 12–16k multilingual characters plus the action receipt.
+			// Oversized pages still expose their final evidence and page token.
+			return summary, boundedOutputPreview(redacted, 72<<10)
+		}
+	}
+	return summary, summary
+}
 
 // NewSubAgentRunner 创建子 Agent 运行器
 func NewSubAgentRunner(parent *DeepAgent) *SubAgentRunner {
@@ -103,7 +126,11 @@ func (r *SubAgentRunner) runCoordinatorDelegation(action AgentAction, sysCtx col
 		if r.SharedState != nil {
 			state = r.SharedState
 		}
-		result, _, err := (&SubAgentMiddleware{Parent: r.Parent}).HandleAction(&StepContext{
+		delegation := &SubAgentMiddleware{Parent: r.Parent}
+		if r.Target.Name != "" || r.Target.Host != "" {
+			delegation.scopedTarget = &r.Target
+		}
+		result, _, err := delegation.HandleAction(&StepContext{
 			SysCtx:           sysCtx,
 			State:            state,
 			BatchMode:        batchMode,
@@ -118,6 +145,9 @@ func (r *SubAgentRunner) runCoordinatorDelegation(action AgentAction, sysCtx col
 		}
 		if result != nil && strings.TrimSpace(result.Output) != "" {
 			output = result.Output
+			if r.lease != nil {
+				r.lease.observe(action, result, nil)
+			}
 		}
 	}
 	if extra := formatDeferredCoordinatorTasks(deferred); extra != "" {
@@ -131,6 +161,7 @@ func (r *SubAgentRunner) runCoordinatorDelegation(action AgentAction, sysCtx col
 
 // Run 在隔离上下文中运行子 Agent
 func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx collector.SystemContext, batchMode bool) (string, error) {
+	r.lease = nil
 	targetScope := ""
 	if strings.TrimSpace(r.Target.Host) != "" {
 		protocol := strings.ToLower(strings.TrimSpace(r.Target.Protocol))
@@ -158,6 +189,7 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 	}
 	startStep := 0
 	var results []string
+	var pendingVerification string
 	if restored != nil {
 		if restored.State == nil || len(restored.History) == 0 {
 			return "", fmt.Errorf("子 Agent checkpoint 缺少状态或历史")
@@ -175,7 +207,8 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 		if checkpoint.Phase == "action_pending" {
 			// The process may have stopped after the external side effect. Never
 			// replay an in-flight action automatically, even without a native ID.
-			subHistory = append(subHistory, analyzer.Message{Role: "user", Content: "恢复提示：上一动作可能已经执行，但结果未能确认。动作：" + checkpoint.PendingAction + "。请先用只读方式核验实际状态；不要直接重放修改。", Synthetic: true})
+			pendingVerification = "恢复提示：上一动作可能已经执行，但结果未能确认。动作：" + checkpoint.PendingAction + "。请先用只读方式核验实际状态；不要直接重放修改。"
+			subHistory = append(subHistory, analyzer.Message{Role: "user", Content: pendingVerification, Synthetic: true})
 			checkpoint.Phase = "ready"
 			checkpoint.PendingAction = ""
 			if err := r.saveCheckpoint(store, checkpoint, startStep, subHistory); err != nil {
@@ -200,8 +233,12 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 	var lease *executionLease
 	if r.budgetPolicy.Enabled {
 		lease = newExecutionLease(maxSteps, true, r.budgetPolicy)
+		if restored != nil {
+			lease.restore(checkpoint.Lease, startStep)
+		}
 		maxSteps = lease.limit
 	}
+	r.lease = lease
 	stopReason := "max_steps"
 	evidenceReviseUsed := false
 
@@ -226,7 +263,7 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 			r.UI.Emit(UIEvent{
 				Kind:           EventSubAgentStep,
 				Message:        fmt.Sprintf("%s step %d/%d", spec.Name, step+1, maxSteps),
-				Detail:         taskPrompt,
+				Detail:         security.RedactSensitiveText(taskPrompt),
 				TargetName:     r.Target.Name,
 				TargetProtocol: r.Target.Protocol,
 				TargetHost:     r.Target.Host,
@@ -249,8 +286,13 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 		if stepFn == nil {
 			stepFn = analyzer.RunAgentStepWithOptions
 		}
+		release, ok := r.acquireModelSlot()
+		if !ok {
+			return fmt.Sprintf("子 Agent [%s] 已按用户请求停止。", spec.Name), nil
+		}
 		if lease != nil {
 			if !r.budgetLedger.take(true) {
+				release()
 				stopReason = "shared_step_budget"
 				break
 			}
@@ -279,6 +321,7 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 			},
 		})
 		cancelLLM()
+		release()
 		if shouldStop(r.Stop) {
 			return fmt.Sprintf("子 Agent [%s] 已按用户请求停止。", spec.Name), nil
 		}
@@ -299,6 +342,7 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 			} else if action.Thought != "" {
 				report = action.Thought
 			}
+			report = security.RedactSensitiveText(report)
 			if gap := evidenceReportGap(spec.Name, report); gap != "" && !evidenceReviseUsed && step+1 < maxSteps {
 				evidenceReviseUsed = true
 				subHistory = append(subHistory, analyzer.Message{Role: "assistant", Content: actionToJSON(action)})
@@ -356,7 +400,7 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 				return "", err
 			}
 			if decision.HardStop {
-				return warning, nil
+				return warning, &SubAgentIncompleteError{Reason: "loop_guard", Summary: warning}
 			}
 			result := blockedActionResult(action, decision.Output)
 			appendActionResultHistory(&subHistory, action, result)
@@ -493,7 +537,10 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 			failActionToolCalls(r.State, action)
 			return "", err
 		}
-		if result != nil && action.Type == ActionExecute && shouldStop(r.Stop) && strings.HasPrefix(strings.TrimSpace(result.Output), "执行错误:") {
+		if result == nil {
+			return "", fmt.Errorf("子 Agent [%s] 第 %d 步未收到工具结果", spec.Name, step+1)
+		}
+		if action.Type == ActionExecute && shouldStop(r.Stop) && strings.HasPrefix(strings.TrimSpace(result.Output), "执行错误:") {
 			// Some executors report interruption in their text output while
 			// HandleAction returns nil error. Keep the pre-action checkpoint so
 			// resume verifies the side effect instead of replaying the command.
@@ -502,6 +549,7 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 		completeActionToolCalls(r.State, action)
 
 		if result.ShouldStop {
+			result.FinalReport = security.RedactSensitiveText(result.FinalReport)
 			if checkpoint != nil {
 				checkpoint.Phase = "complete"
 				checkpoint.PendingAction = ""
@@ -523,12 +571,9 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 		} else if actionProducesCoreEvidence(action) {
 			r.observeCoreClues(out, "subagent/"+spec.Name+"/"+string(action.Type))
 		}
-		if len(out) > 4000 {
-			out = safeUTF8BytePrefix(out, 4000) + "\n...(输出已截断)..."
-		}
+		out, result.Output = agent.subAgentFeedback(action, out)
 		results = append(results, fmt.Sprintf("[步骤 %d] %s\n%s", step+1, action.Type, out))
 
-		result.Output = out
 		appendActionResultHistory(&subHistory, action, result)
 		halt := false
 		haltMessage := ""
@@ -547,21 +592,18 @@ func (r *SubAgentRunner) Run(spec subagent.Spec, taskPrompt string, sysCtx colle
 			}
 		}
 		if halt {
-			return haltMessage, nil
+			return haltMessage, &SubAgentIncompleteError{Reason: "loop_guard", Summary: haltMessage}
 		}
 		if shouldStop(r.Stop) {
 			return fmt.Sprintf("子 Agent [%s] 已按用户请求停止。", spec.Name), nil
 		}
 	}
 
-	summary := strings.Join(results, "\n---\n")
-	if len(summary) > 6000 {
-		summary = safeUTF8BytePrefix(summary, 6000) + "\n...(子 Agent 输出已截断)..."
+	summary := boundedOutputPreview(strings.Join(results, "\n---\n"), 6000)
+	if pendingVerification != "" {
+		summary = pendingVerification + "\n" + summary
 	}
-	if lease != nil {
-		return summary, &SubAgentIncompleteError{Reason: stopReason, Summary: summary}
-	}
-	return fmt.Sprintf("子 Agent [%s] 未完成，执行暂停（%s），部分结果:\n%s", spec.Name, stopReason, summary), nil
+	return summary, &SubAgentIncompleteError{Reason: stopReason, Summary: summary}
 }
 
 func evidenceReportGap(name, report string) string {
@@ -787,8 +829,10 @@ func RunSubAgentLoopWithUIAndStop(parent *DeepAgent, spec subagent.Spec, taskPro
 	return r.Run(spec, taskPrompt, sysCtx, batchMode)
 }
 
+var newSubAgentExecutor = executor.NewEphemeralExecutor
+
 func RunSubAgentLoopForTarget(parent *DeepAgent, spec subagent.Spec, taskPrompt string, sysCtx collector.SystemContext, batchMode bool, ui UISink, confirmFn func(*AgentAction) bool, maxStepsCap, taskMaxSteps int, target config.TargetConfig, stop <-chan struct{}) (string, error) {
-	ex, err := executor.NewEphemeralExecutor(target)
+	ex, err := newSubAgentExecutor(target)
 	if err != nil {
 		return "", err
 	}

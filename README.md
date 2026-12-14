@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Version-v2.0.7%20Ultimate-2f81f7?style=flat-square" alt="Version">
   <img src="https://img.shields.io/badge/Status-Released-brightgreen?style=flat-square" alt="Released">
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-gray?style=flat-square&logo=linux&logoColor=white" alt="Platform">
-  <img src="https://img.shields.io/badge/Go-1.26.11+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go">
+  <img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/badge/AI-Multi--Provider-blueviolet?style=flat-square" alt="AI">
 </p>
 
@@ -38,9 +38,18 @@ v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来�
 
 ---
 
-## v2.0.7 更新（2026-12-01）
+## v2.0.7 更新（2026-12-14）
 
-本版新增 **智能脱敏、Console 串口管理、连接热切换与自然语言设置**，继续保留多 Agent、远程巡检、聊天机器人、Office/PDF 文档与审计证据。当前共 **82 个内置工具、15 个协作角色**。随附 HawkEye MCP Server 为 **1.0.15**，深度适配 **54** 个工具。
+本次在原 **v2.0.7 Ultimate** 上更新，构建标识为 **Build•2026-12-14-Ultimate**。原下载链接继续有效。
+
+- **桌面与浏览器**　macOS 13 及以上版本的桌面驱动已集成到主程序，无需单独下载助手。macOS 和 Windows 支持等待控件稳定。鹰眼扩展 1.0.8 配套 MCP Server 1.0.15，增加操作后回查和同页并发输入保护。
+- **模型与设置**　更新内置型号和能力参数。用 `/model presets` 离线查型号，`/model list` 查看账号目录，`/model use <ID>` 核对并保存主模型，退出程序再启动后生效。原模型无法回答时也能切换。用 `/setting --preview` 加上需求可先预览。
+- **长任务与协作**　改进子任务排队、上下文压缩、断点恢复、定时任务投递和聊天端任务管理。Gemini 多轮工具调用保留原请求签名。
+- **升级提示**　先备份配置。已指定的部署名会保留。备用模型跨服务商或跨来源时请单独配置密钥。本地模型请填写服务实际加载的 ID。
+
+### 版本功能
+
+本版新增 **智能脱敏、Console 串口管理、连接热切换与自然语言设置**，继续保留多 Agent、远程巡检、聊天机器人、Office/PDF 文档与审计证据。当前共 **82 个内置工具、15 个协作角色**。随附 HawkEye MCP Server 为 **1.0.15**，完整模式可发现 **55** 个工具。
 
 - **智能脱敏：** 可选正则映射或独立本地小模型 + 正则，支持 LM Studio、Ollama、vLLM 与自定义兼容接口。发送前在本机识别和替换，工具参数在本机还原后仍按原有权限执行；本地模型失败可暂停，或按配置提示后回退正则。开关默认关闭，规则与模型识别不能保证覆盖所有敏感值。
 - **Console 串口：** `--init` 选择 Console 后，由 Agent 直接执行设备命令；登录通过本机私有输入框补充，密码隐藏输入。独立 `deepsentry console` 保留手动维护方式。
@@ -48,7 +57,7 @@ v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来�
 - **自然语言设置：** `/settings` 读取真实字段结构并生成类型明确的补丁，经过校验、备份、原子写入和回读；格式脱敏规则带正反例验证。主模型等启动项保存后按提示重启，连接项可在 TUI 热切换。
 - **模型与媒体：** `/model list` 查询当前账号的实时模型目录；在配置并授权 DeepSeek 扩展后，可用自然语言请求网页、语音、OCR、转录或播客等处理。不同扩展可能另行计费，附件支持取决于具体接口。
 - **临时文件台：** 对指定目录启动短时网页或 FTP 服务，支持断点传输和随机口令。远程共享拒绝符号链接路径，递归删除不跟随链接；停止或到期会关闭旧 FTP 连接及数据通道。
-- **终端与稳定性：** 更新 74 条内置小技巧，纠正旧 Console、用量和批处理提示；改善窄屏、兼容控制台、输入草稿与 Markdown 显示，损坏工具参数在执行前仅尝试一次格式修复。
+- **终端与稳定性：** 更新内置小技巧，纠正旧 Console、用量和批处理提示；改善窄屏、兼容控制台、输入草稿与 Markdown 显示，损坏工具参数在执行前仅尝试一次格式修复。
 
 使用方法见 [2.0.7 操作说明](docs/Operator-2.0.7.md)，真实能力案例见 [2.0.7 实测案例](docs/Cases-2.0.7.md)，覆盖范围与限制见 [验证说明](docs/Verification-2.0.7.md)。
 
@@ -131,7 +140,7 @@ v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来�
 # 若你是从源码编译： ./build/deepsentry --version
 ```
 
-2.0.7 源码构建会显示 `DeepSentry v2.0.7`。构建日期由所使用的构建命令决定。
+本次发布的程序显示 `DeepSentry v2.0.7 Ultimate (Build•2026-12-14-Ultimate)`。自行构建时可用 `DEEPSENTRY_BUILD_LABEL` 指定构建标识。
 
 | 你能直接用到的 | 说明 |
 | --- | --- |
@@ -144,7 +153,7 @@ v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来�
 | Word 版式 | 封面标题跟报告走。先结论再细节和建议，截图跟在对应章节后面。主机状态按成功、空输出、失败和未执行分色 |
 | 临时文件台 | 对当前目标的一个目录说「启动网页文件服务」。浏览器打开回传的本机地址，支持分片和断点上传下载；需要 FTP 客户端时用 `protocol=ftp` 或 `both` |
 | 每天自动巡 | 无验证码的固定检查可定时跑；要人眼看验证码的，请从聊天里触发 |
-| 鹰眼 MCP 深度适配 | [Hx0 鹰眼](https://hx0studio.com/) 是我们做的浏览器自动化。DeepSentry 按 扩展 1.0.7 / MCP Server 1.0.15 的 54 个工具做了点对点适配（登录、截图、验证码辅助、长页续读），不是通用转发 |
+| 鹰眼 MCP 深度适配 | [Hx0 鹰眼](https://hx0studio.com/) 是我们做的浏览器自动化。DeepSentry 按扩展 1.0.8 / MCP Server 1.0.15 识别 55 个工具。支持控件定位、条件等待、动作回查和长页续读 |
 | FofaMap MCP 深度适配 | [FofaMap](https://hx0studio.com/) 是我们做的 FOFA 资产测绘客户端。DeepSentry 按 v2.0.1 的 15 个工具做了点对点适配（账户、规则、搜索、翻页、导出），密钥仍留在 FofaMap 里 |
 | 视觉模型 | 常见多模态型号会自动识别截图；纯文本模型不会被硬塞图片 |
 | DeepSeek 搜索与思考 | 官方 Search API 按需加载；`/search on\|off` 切换联网；`/thinking on\|off\|low\|high\|max` 与 `/thinking budget 96k` 控制思考模式、强度和输出预算 |
@@ -198,7 +207,7 @@ v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来�
 | 聊天里的定时任务 | 在 QQ、微信、钉钉、企业微信或飞书里创建的任务，到点发回原来的对话；只发一句话用 `reply_text` |
 | 定时任务管理 | TUI 用 `/schedule` 查看、修改、取消、重置或删除；触发仍要 `--scheduler` 常驻 |
 | 报告与证据 | 每次对话同时留下 Markdown 和 `.evidence.jsonl`；报告标风险和是否经确认，证据用 SHA256 串成链 |
-| 电脑操作 | 先 `--computer-check`；同一应用换窗口要重新截图；`--batch` 不会自动点鼠标 |
+| 电脑操作 | 用 `--computer-status` 查看权限，用 `--computer-check` 测试截图。同一应用换窗口要重新截图，`--batch` 不会自动点鼠标 |
 | 输入框清空 | `Ctrl+A` 全选后再按删除；`Ctrl+U` 也能一键清空 |
 | 日常排障 | 第一轮明确“只读取证”；模型给出根因和最小修改方案后，再单独批准变更与复验 |
 | 华为/H3C/锐捷 | 配置 `ssh_device_type` / `telnet_device_type`；先执行完整 `display/show`，确认上下文后再过滤 |
@@ -566,7 +575,7 @@ cd build
 
 初始化向导会在填写 API 地址和密钥后查询该账号可用的模型。按 Tab 查看候选，也可直接填 Model ID。选择模型后会显示服务商报告的上下文、输入输出类型和图像能力。上下文选「自动」时，优先使用接口报告的值或本地运行时实际加载的 `num_ctx` / `max_model_len`。
 
-全屏终端输入 `/model list` 可实时查询主模型账号的目录。识别图片时，如果当前模型的图像能力未知，会先查同一服务商返回的模型信息。
+运行 `./deepsentry model presets` 可离线查看内置型号。全屏终端输入 `/model presets openai` 查看指定服务商的候选，输入 `/model list` 查询当前账号目录。识别图片时，如果当前模型的图像能力未知，会先查同一服务商返回的模型信息。
 
 安装时直接使用主 Agent 和子 Agent 的默认步数配置。已有配置里的 `max_steps` 和 `subagent_max_steps` 会在重新运行向导时沿用。
 
@@ -602,7 +611,7 @@ agent_runtime: v3
 
 向导还会询问 DeepSeek 思考模式（默认开启/effort high，可选 max 或关闭）以及是否启用 DeepSeek Search。
 
-`vision_mode: auto` 使用精确模型目录判断图片能力。当前内置的多模态模型包括 `deepseek-flash`、`deepseek-v4-flash-vision-exp`、`glm-5.3-flash`、`MiniMax-M3`、`mimo-v2.6-pro`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna`、`grok-4.7`、`gpt-5.6`、`claude-opus-5-5`、`claude-fable-5-1`、`claude-sonnet-5`、`gemini-3.8-flash` 和 `qwen3.8-max`；选择这些模型无需手动开启图片输入。相近的纯文本型号仍保持关闭，避免把 MCP 截图错误发给不支持图片的接口。
+`vision_mode: auto` 优先读取服务端能力，缺失时按对应型号的预设判断。可用 `/model presets deepseek` 对比 Flash 和 Pro 的图片支持，避免把 MCP 截图发给纯文本型号。
 
 Runtime v3 默认启用结构化多工具调用、模型故障切换、可恢复执行断点和脱敏事件追踪。通常无需设置 `agent_runtime`；旧模型网关出现兼容问题时，可临时使用 `legacy` 模式排查。
 
@@ -704,9 +713,11 @@ TUI 模式，适合日常使用：
 ```text
 /ds help              查看模型、工具、MCP、连接（与启动面板一致）
 /ds run 审计监听端口
-/ds status
-/ds result
-/ds cancel
+/ds jobs              列出当前会话的任务 ID 和状态
+/ds status            优先查看运行中的任务
+/ds result 任务ID 2    查看指定任务结果的第 2 页
+/ds stop 任务ID        只停一项
+/ds stop              停止本对话全部运行与排队任务
 /ds new / 重启会话
 切换会话              列出近期会话，回复序号恢复
 继续                  预算暂停后沿用同一会话往下跑
@@ -828,9 +839,9 @@ ssh_max_output_bytes: 524288
 | --- | --- | --- |
 | `provider` | 是 | 服务商名称，如 `mimo`、`openai`、`deepseek`、`qwen`、`custom` |
 | `api_protocol` | 建议填 | `auto` 会自动识别常见协议 |
-| `api_url` | 是 | API 地址，可只填到 `/v1` |
+| `api_url` | 自定义服务必填 | 留空使用所选服务商地址。自定义地址可只填到 `/v1` |
 | `api_key` | 云模型必填 | API Key，请妥善保管；也可以用环境变量提供 |
-| `model_name` | 建议填 | 模型名称，留空时使用 provider 预设 |
+| `model_name` | 按服务商 | 留空时使用云厂商默认 ID。本地服务、OpenRouter 和自定义网关需填写实际 ID |
 | `model_profile` | 否 | `auto` 根据本地/云端、参数量和窗口选择 `compact` / `balanced` / `full` |
 | `model_parameter_b` | 否 | 本地模型参数量（B）；模型名含 `14b` / `70b` 时可自动识别 |
 | `context_window_tokens` | 否 | `0` 优先读取 Ollama/LM Studio 当前加载实例的实际窗口；其他服务建议显式填写运行时值，而非模型卡理论上限 |
@@ -860,26 +871,34 @@ custom / qianfan-code-latest · ctx≈131.1K[安全默认]
 
 | provider | 套餐 | 预设 Base URL | 默认模型别名 |
 | --- | --- | --- | --- |
-| `qianfan` | 百度千帆 Coding Plan | `https://qianfan.baidubce.com/v2/coding` | `qianfan-code-latest` |
-| `volcengine` | 火山方舟 Coding Plan | `https://ark.cn-beijing.volces.com/api/coding/v3` | `ark-code-latest` |
-| `mimo` | Xiaomi MiMo Token Plan / MiMo Claw | `https://token-plan-cn.xiaomimimo.com/v1` | `mimo-v2.6-pro` |
+| [`teleai`](https://www.ctyun.cn/document/11061839/11092972) / `ctyun` | 中国电信星辰 TokenHub | `https://ai.ctaigw.cn/coding/v1` | `GLM-5.2` |
+| [`qianfan`](https://cloud.baidu.com/doc/qianfan/s/imlg0beiu) | 百度千帆 Coding Plan | `https://qianfan.baidubce.com/v2/coding` | `qianfan-code-latest` |
+| [`volcengine`](https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh) | 火山方舟 Coding Plan | `https://ark.cn-beijing.volces.com/api/coding/v3` | `ark-code-latest` |
+| [`mimo`](https://mimo.mi.com/docs/zh-CN/price/token-plan) | Xiaomi MiMo Token Plan / MiMo Claw | `https://token-plan-cn.xiaomimimo.com/v1` | `mimo-v2.6-pro` |
 
 服务商的套餐名称、模型别名和接口地址可能调整；预设不可用时，请以服务商最新文档为准，并在 `config.yaml` 中显式覆盖 `api_url` 和 `model_name`。
 
-常用国产模型的按量计费接口也已内置；向导保存后会自动补全 Chat Completions 路径：
+### 内置模型与切换
+
+2026 年 12 月 14 日核对。下表是新建配置的默认值。向导同时显示账号目录里的其他型号，服务端明确报告的能力优先于预设。
 
 | provider | Base URL | 默认模型 | 自动图片能力 | 上下文目录值 |
 | --- | --- | --- | --- | --- |
-| `deepseek` | `https://api.deepseek.com` | `deepseek-flash` | 是 | 1,048,576 tokens |
-| `glm` | `https://open.bigmodel.cn/api/paas/v4` | `glm-5.3-flash` | 是 | 1,000,000 tokens |
-| `minimax` | `https://api.minimax.cn/v1` | `MiniMax-M3` | 是 | 1,000,000 tokens |
-| `mimo` | `https://token-plan-cn.xiaomimimo.com/v1` | `mimo-v2.6-pro` | 是 | 1,000,000 tokens |
-| `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3.8-max` | 是 | 1,000,000 tokens |
-| `hunyuan` | `https://tokenhub.tencentmaas.com/v1` | `hy4-preview` | 否 | 1,000,000 tokens |
-| `openai` | `https://api.openai.com/v1` | `gpt-6.2-astra` | 是 | 1,050,000 tokens |
-| `anthropic` | `https://api.anthropic.com/v1` | `claude-opus-5-5` | 是 | 1,000,000 tokens |
-| `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.8-flash` | 是 | 1,048,576 tokens |
-| `xai` | `https://api.x.ai/v1` | `grok-4.7` | 是 | 500,000 tokens |
+| [`deepseek`](https://api-docs.deepseek.com/quick_start/pricing/) | `https://api.deepseek.com` | `deepseek-flash` | 是 | 1,048,576 tokens |
+| [`glm`](https://docs.bigmodel.cn/cn/guide/models/glm-5.4) | `https://open.bigmodel.cn/api/paas/v4` | `glm-5.4` | 是 | 1,000,000 tokens |
+| [`minimax`](https://platform.minimax.cn/docs/guides/text-generation) | `https://api.minimax.cn/v1` | `MiniMax-M4` | 是 | 1,000,000 tokens |
+| [`mimo`](https://mimo.mi.com/docs/zh-CN/price/token-plan) | `https://token-plan-cn.xiaomimimo.com/v1` | `mimo-v2.6-pro` | 是 | 1,000,000 tokens |
+| [`qwen`](https://help.aliyun.com/zh/model-studio/qwen4-max) | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen4-max` | 是 | 1,000,000 tokens |
+| [`hunyuan`](https://cloud.tencent.com/document/product/1823/130051) | `https://tokenhub.tencentmaas.com/v1` | `hy4` | 是 | 1,000,000 tokens |
+| [`openai`](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | `https://api.openai.com/v1` | `gpt-6.3-astra` | 是 | 1,050,000 tokens |
+| [`anthropic`](https://platform.claude.com/docs/en/models/overview) | `https://api.anthropic.com/v1` | `claude-opus-5-5` | 是 | 1,000,000 tokens |
+| [`google`](https://ai.google.dev/gemini-api/docs/openai) | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-4-hydrogen` | 是 | 1,048,576 tokens |
+| [`xai`](https://docs.grok.com/developers/models) | `https://api.x.ai/v1` | `grok-4.7` | 是 | 500,000 tokens |
+
+- 在终端中使用 `/model presets` 查看全部内置候选，或用 `/model presets google` 查看该服务商的图片支持与上下文。离线清单不验证账号权限。
+- 输入 `/model list` 查询账号目录。输入 `/model use gpt-6.3-astra` 可在当前 OpenAI 账号下保存型号，即使原模型已无法对话。也可以用 `/setting --preview 把主模型换成 GPT 6.3 Astra` 预览。正式切换会核对账号目录，出现多个匹配或没有匹配时不会保存。退出并重新启动程序后生效，`/restart` 只新建会话。
+- [腾讯已停用 hy4-preview](https://cloud.tencent.com/announce/detail/2559)。已有配置保留手填值，使用该旧 ID 的用户可在对应账号下执行 `/model use hy4`。如果服务商没有模型目录接口，可在 `--init` 中手填完整 ID。
+- `models` 中的备用模型改用其他服务商时，地址、协议和默认型号按该服务商解析。跨服务商或跨来源的连接需独立填写密钥。使用自定义网关时，显式写入其实际地址与部署名称。
 
 ### DeepSeek 深度适配
 
@@ -900,7 +919,7 @@ DeepSentry 按 DeepSeek 最新文档分别处理 Chat Completions、Responses AP
 
 `/thinking` 可查看或切换思考模式、推理强度和输出预算：`/thinking off` 关闭思考，`/thinking max` 开启并提升到 max，`/thinking budget 96k` 显式设置单次输出预算，`/thinking budget auto` 恢复按文档默认（思考 64K、max 128K、非思考 16K）。切换会写入 `config.yaml` 并立即影响后续请求。详细字段、协议差异和已验证行为见 [DeepSeek 深度适配](docs/DeepSeek-适配.md)。
 
-OpenAI 新配置默认 `gpt-6.2-astra`，模型候选另有 `gpt-6.2-sol`、`gpt-6.1-terra` 与 `gpt-6-luna`，默认使用 Responses API。Claude 走官方 Messages 接口（`https://api.anthropic.com/v1/messages`，`anthropic-version: 2023-06-01`）。`claude-opus-5-5` / `claude-fable-5-1` / `claude-sonnet-5` 使用 adaptive thinking，DeepSentry 默认预留 64K `max_tokens` 并解析 `thinking` 块；Opus 5.5 使用 `medium` effort，其他上述 Claude 5 模型使用 `high`。`claude-haiku-4-5` 仍按普通输出额度。Gemini 继续用官方 OpenAI 兼容端点 `.../v1beta/openai`。千问默认已切到旗舰 `qwen3.8-max`。
+OpenAI 主程序默认使用 Responses API。Claude 使用 Messages，Opus 5.5 和 Haiku 5.5 使用 `medium`，Sonnet 5.5 和 Fable 5.2 使用 `high`。Gemini 4 在 OpenAI 兼容接口上处理[工具调用签名](https://ai.google.dev/gemini-api/docs/thought-signatures)，仅将签名回传给原服务商、模型和请求地址。请填写最终地址，避免依赖 HTTP 重定向。
 
 ### Agent 步数控制
 
@@ -908,6 +927,9 @@ OpenAI 新配置默认 `gpt-6.2-astra`，模型候选另有 `gpt-6.2-sol`、`gpt
 | --- | ---: | --- |
 | `max_steps` | `30` | 主 Agent 初始步数窗口；关闭自适应时为固定上限 |
 | `subagent_max_steps` | `15` | 子 Agent 初始步数窗口。开启 `execution_budget` 后可按新工具结果续步，受共享总预算约束 |
+| `execution_budget.subagent_concurrency` | `6` | 同一次主任务下，子 Agent 和调度角色的下级任务共享模型请求并发上限。可设置 1–12，0 恢复默认值 |
+
+相同目标上的变更会依次执行。混合分工先返回只读结果，主 Agent 核对后另行安排变更。重复的报告、耗时变化和失败提示不增加执行步数。恢复时已完成的子任务直接交回原结果，执行结果不确定的操作会提示先核验。
 
 临时提高复杂任务的子 Agent 上限：
 
@@ -975,7 +997,9 @@ sglang, localai, custom
 
 ### 浏览器级网页能力
 
-已连接 HawkEye 扩展 1.0.7 / MCP Server 1.0.15 时，打开/播放真实网页（尤其 B 站、倍速、全屏）走 HawkEye，**不要**用内置 `browser_browse`。B 站播放任务先 `load_skill("bilibili-play")`：按 URL 导航、合集用 `?p=N`、倍速设 `video.playbackRate`、全屏 `press_key f`、黑屏截图改用 canvas 抓帧。大页面续读只传 `page_token`；验证码走 `browser_captcha_assist`。详见 [DeepSentry × Hx0 HawkEye MCP 深度适配](docs/HawkEye-MCP-深度适配.md)。
+内置浏览器使用隔离配置。每次快照返回新的 `@ref`，操作时使用最近快照中的标识。目标重复、不可见、禁用或点击点被挡住时，先检查页面再操作。网页快照不主动提取输入框的值。
+
+已连接 HawkEye 扩展 1.0.8 / MCP Server 1.0.15 时，打开/播放真实网页（尤其 B 站、倍速、全屏）走 HawkEye，**不要**用内置 `browser_browse`。B 站播放任务先 `load_skill("bilibili-play")`：按 URL 导航、合集用 `?p=N`、倍速设 `video.playbackRate`、全屏 `press_key f`、黑屏截图改用 canvas 抓帧。大页面续读只传 `page_token`；验证码走 `browser_captcha_assist`。详见 [DeepSentry × Hx0 HawkEye MCP 深度适配](docs/HawkEye-MCP-深度适配.md)。
 
 未连接 HawkEye 时，Agent 才优先调用 `browser_browse`，创建一个可持续复用的隔离浏览器会话：
 
@@ -1042,6 +1066,19 @@ DeepSentry 内置 `config_manage` 工具，Agent 可以在用户明确要求时�
 TUI 内要求切换 SSH 等连接时会停止旧任务、验证候选登录并热切换；明确要求仅保存时保留当前连接，结果区分保存值与实际连接；代理及可热更新的个人设置供后续新请求读取；主模型型号、上下文、输出预算、图像输入及初始化的 MCP 需重启。配置与连接的验证范围见 [验证说明](docs/Verification-2.0.7.md)。
 
 ### 用自然语言改本机设置
+
+终端里可以用 `/settings`、`/setting` 或 `/设置`。以下三种方式分别适合查保存值、看差异和正式修改。
+
+```text
+/settings --get llm_timeout_sec execution_budget.subagent_concurrency chat.max_concurrent
+/settings --preview 模型最多等三分钟，子 Agent 最多同时跑四个
+/settings 模型最多等三分钟，子 Agent 最多同时跑四个
+```
+
+- `--get` 只在本机读取配置文件，任务运行中也可用。未配置项仍可能由默认值或环境变量提供。
+- `--preview` 让模型理解需求，本机只展示可校验的配置差异。预览不保存、不切换连接。要应用时重新发送明确的修改请求。
+- 只说「超时调长点」时，模型会追问等待对象和时长。在终端直接回复「模型回复，四分钟」即可，按 Esc 或输入「取消」退出。输入新斜杠命令也会结束追问。
+- 手机任务并发限制是 `chat.max_concurrent`，取值 1–5。子 Agent 并发限制是 `execution_budget.subagent_concurrency`。二者分别控制不同任务和一次任务内的分工。
 
 直接说出要改什么，或在 `/settings` 后面写同一句话。这句话发给当前模型。模型返回要改的项目和目标值，Agent 调用 `settings_apply` 写入。`request` 是用户原话，`decision` 是模型给出的设置 JSON。程序不凭关键词猜测要改哪一项，也不会将模型的澄清改成自动执行。设置工具始终对主模型可见；新格式的名称、正则和示例由模型生成，程序只验证与保存。超时、主题、余额和扩展授权在后续请求读取，型号、上下文、输出预算与图像输入保存后重启生效。
 
@@ -1261,7 +1298,7 @@ TUI 是默认模式：
 
 长文本粘贴（超过 2 行或 800 字符）会显示为紧凑的“粘贴文本”块，完整内容仍会发送给 Agent；短粘贴直接显示原文。粘贴后输入的补充文字保持可见、可编辑。多行或自动换行输入中，`↑` / `↓` 优先移动光标，到达边界后才切换历史。
 
-在输入框直接按 `⌘V`（macOS）或 `Ctrl+V` 即可粘贴：剪贴板含图片时立即生成附件卡，没有图片时自动粘贴文本。macOS 上终端会先处理 Command+V 的文本粘贴；仅当 DeepSentry 所在窗口处于前台时，才会把图片剪贴板贴进附件卡。也可使用 `/image /绝对或相对路径/screen.png`；不带路径的 `/image` 会读取系统图片剪贴板。支持 PNG/JPEG/GIF/WebP，单张最多 20 MiB、单条消息最多 8 张且合计最多 40 MiB。图片草稿以紧凑卡片显示，纯图片也可直接发送。`vision_mode: auto` 优先识别精确的官方模型 ID，目前会为 `deepseek-flash`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna`、`grok-4.7`、`glm-5.3-flash`、`MiniMax-M3`、`mimo-v2.6-pro`、`claude-opus-5-5`、`qwen3.8-max` 自动开启图片输入；自定义视觉模型名无法识别时设为 `enabled`。文本 fallback 不会接收图片。
+在输入框直接按 `⌘V`（macOS）或 `Ctrl+V` 即可粘贴：剪贴板含图片时立即生成附件卡，没有图片时自动粘贴文本。macOS 上终端会先处理 Command+V 的文本粘贴；仅当 DeepSentry 所在窗口处于前台时，才会把图片剪贴板贴进附件卡。也可使用 `/image /绝对或相对路径/screen.png`；不带路径的 `/image` 会读取系统图片剪贴板。支持 PNG/JPEG/GIF/WebP，单张最多 20 MiB、单条消息最多 8 张且合计最多 40 MiB。图片草稿以紧凑卡片显示，纯图片也可直接发送。`vision_mode: auto` 优先识别精确的官方模型 ID，目前会为 `deepseek-flash`、`gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna`、`grok-4.7`、`glm-5.4`、`MiniMax-M4`、`mimo-v2.6-pro`、`claude-opus-5-5`、`qwen4-max` 自动开启图片输入；自定义视觉模型名无法识别时设为 `enabled`。文本 fallback 不会接收图片。
 
 `A` 会话授权按“同一目标 + 同一工具/操作类型”复用，ID、正文和 payload 等普通参数可以变化；文件路径、Shell 命令、主机/服务端等目标身份和密码、Token 等敏感参数变化仍会重新询问。授权仅在当前运行中的会话控制器内有效，新建或恢复 checkpoint 时清空。
 
@@ -1274,7 +1311,8 @@ TUI 是默认模式：
 | `/new` | 新建任务 |
 | `/restart` | 重新开始 |
 | `/clear` | 清屏 |
-| `/status` | 查看状态 |
+| `/status` | 运行中查看耗时、当前步骤和子任务返回情况，不会打断任务 |
+| `/context` | 最近模型请求的上下文占用与工作历史预算余量，按本地估算显示 |
 | `/cost` | 查看 token 使用量 |
 | `/balance` | 查看当前账户余额；`/balance refresh` 手动刷新 |
 | `/search [on\|off\|status]` | 开启/关闭 DeepSeek 联网搜索并写入配置；默认按需加载，关闭后 `web_search` 不进入工具目录 |
@@ -1282,7 +1320,7 @@ TUI 是默认模式：
 | `/copy` | 复制原始命令（无边框、时间戳和屏幕折行）；`/copy code` 复制最新报告代码块 |
 | `/model` | 查看当前模型 |
 | `/image [路径]` | 附加图片；省略路径读取系统图片剪贴板，可连续附加后输入问题并发送 |
-| `/compact` | 压缩长上下文提示 |
+| `/compact` | 折叠终端长输出，保留会话历史。模型请求超出历史预算时自动压缩，保留原始目标、最新修正和最近的工具记录 |
 | `/memory list` | 查看跨会话结构化 Memory |
 | `/memory clues [clear]` | 查看或清空当前会话核心线索板 |
 | `/memory clear [all\|target\|global]` | 按范围清理持久化 Memory |
@@ -1309,7 +1347,7 @@ TUI 是默认模式：
 
 - `task_wait`：可中止的程序内等待，支持延时、文件存在、预期大小/校验和验证；不以文件暂时停止增长冒充下载完成。
 - `task_context`：保存长任务目标、进度、下一步、等待条件和已执行操作，随 checkpoint 恢复。
-- `computer_use`：本机桌面截图和鼠标键盘，macOS/Windows 支持按文字或角色 query 定向查找与 AX/UIA 元素操作，Linux X11 使用 xdotool + ImageMagick；视觉模型闭环、会话独占、防重复执行。平台准备与限制见 [电脑操作说明](docs/Computer-Use.md)。
+- `computer_use`：本机桌面截图和鼠标键盘，macOS/Windows 允许纯文本模型只读查找 AX/UIA 控件，`query` 可带 `wait_ms` 等待目标稳定。输入与截图回读仍需视觉模型，Linux X11 使用 xdotool + ImageMagick；视觉模型闭环、会话独占、防重复执行。平台准备与限制见 [电脑操作说明](docs/Computer-Use.md)。
 
 
 - `file_serve`：为当前目标的一个目录启动短时网页文件台和/或 FTP。支持浏览、Range 断点下载、分片断点上传；FTP 支持 RETR/STOR/REST。默认只监听本机。
@@ -1794,7 +1832,7 @@ mcp_servers:
 
 Agent 会协商 MCP 协议并分页读取 Tools、Resources、Resource Templates 与 Prompts；`list_changed` 会原子热刷新能力。MCP Tools 使用 Server 提供的 JSON Schema 作为一等原生函数暴露；紧凑 profile 会把有限 schema 预算分给与当前任务最相关及已经调用过的 MCP 工具，其余工具仍可通过 `agent_action` 按需调用。工具使用 `<server>__<tool>` 规范名，只有不冲突时才提供短别名，避免多个 Server 同名工具互相覆盖。
 
-HawkEye MCP 会启用 MCP Server 1.0.15 全部 54 工具的本地能力契约，而不只是通用 MCP 转发：最新上游服务文件的 `TOOLS` schema 已逐字节核对，54/54 工具同名同 schema；唯一上游差异是公开文件不含 DeepSentry 的 `DEEPSENTRY_MCP_PARENT_PID` 生命周期补丁，本仓库保留该补丁。紧凑模型会按当前意图选中抓包、拦截、Research、真实手势、视觉、播放、验证码或审计工具链；默认超时按工具提升到 100/130/205 秒，文件上传下载和 Codec 使用 130 秒，表单/题目/历史/主动请求/脚本/扫描使用 100 秒。HawkEye 已连通时覆盖内置 `browser_browse`。B 站播放先加载 `bilibili-play`：倍速用 `video.playbackRate`，全屏用 `press_key f`，合集用 `?p=N`，全屏黑屏用 canvas 抓帧。常规浏览、标签页新建/选中、点击输入、trusted input、播放校验 JS、抓包启停以及拦截启停不再打断 Agent 弹确认；`browser_fill_form submit=true` 和 `browser_handle_dialog accept` 会确认副作用；Scope 变更、Replay/Fuzz、请求放行/丢弃、上传和任意 JS 等真正高风险动作保留强确认。需 `userActivation` 时明确使用 `clickMode/inputMode=trusted`，大页面把 `next_page_token` 作为 `page_token` 单独续读（1.0.15 拒绝数字 `cursor`）；拦截任务必须 `disable` 收尾，连接关闭时还有最后的防挂起清理。HawkEye 或其他 MCP 返回的图片会保存到 `reports/mcp-artifacts/`（可用 `DEEPSENTRY_MCP_ARTIFACT_DIR` 覆盖），校验哈希后作为下一轮视觉输入。安装、工具矩阵、工作流和 Firefox 真实输入排障见 [DeepSentry × Hx0 HawkEye MCP 深度适配](docs/HawkEye-MCP-深度适配.md)。
+随附的 HawkEye MCP Server 1.0.15 已按[扩展 1.0.8](https://github.com/asaotomo/Hx0-HawkEye/releases/tag/v1.0.8)验证。完整模式实际发现 55 个工具，只读模式提供 3 个。具体操作见[鹰眼适配说明](docs/HawkEye-MCP-深度适配.md)。紧凑模型会按当前意图选中抓包、拦截、Research、真实手势、视觉、播放、验证码或审计工具链；默认超时按工具提升到 100/130/205 秒，文件上传下载和 Codec 使用 130 秒，表单/题目/历史/主动请求/脚本/扫描使用 100 秒。HawkEye 已连通时覆盖内置 `browser_browse`。B 站播放先加载 `bilibili-play`：倍速用 `video.playbackRate`，全屏用 `press_key f`，合集用 `?p=N`，全屏黑屏用 canvas 抓帧。常规浏览、标签页新建/选中、点击输入、trusted input、播放校验 JS、抓包启停以及拦截启停不再打断 Agent 弹确认；`browser_fill_form submit=true` 和 `browser_handle_dialog accept` 会确认副作用；Scope 变更、Replay/Fuzz、请求放行/丢弃、上传和任意 JS 等真正高风险动作保留强确认。需 `userActivation` 时明确使用 `clickMode/inputMode=trusted`，大页面把 `next_page_token` 作为 `page_token` 单独续读（1.0.15 拒绝数字 `cursor`）；拦截任务必须 `disable` 收尾，连接关闭时还有最后的防挂起清理。HawkEye 或其他 MCP 返回的图片会保存到 `reports/mcp-artifacts/`（可用 `DEEPSENTRY_MCP_ARTIFACT_DIR` 覆盖），校验哈希后作为下一轮视觉输入。安装、工具矩阵、工作流和 Firefox 真实输入排障见 [DeepSentry × Hx0 HawkEye MCP 深度适配](docs/HawkEye-MCP-深度适配.md)。
 
 FofaMap MCP 会启用 v2.0.1 全部 15 个工具的本地契约：资产查询先检查账户/字段，产品规则使用 `fofa_rules` 返回的 `app=`，查询先 `fofa_validate_query` 再 `fofa_search`，翻页原样传递 `next_cursor`（也接受该字段作为 `cursor` 别名）。`fofa_export`/`nuclei_plan` 的嵌套 `request` 可由扁平 `query`/`targets` 自动包装。只有用户明确授权主动扫描时才走 `nuclei_plan → 人工确认 → nuclei_execute`；查询类低风险、导出/计划中风险、执行扫描高风险。连接后先 `load_skill("fofamap")`。安装、密钥边界、stdio/HTTP 配置和完整工具矩阵见 [DeepSentry × FofaMap MCP 适配](docs/FofaMap-MCP-适配.md)。
 
@@ -1946,7 +1984,8 @@ email_from: "deepsentry@example.com"
 `id` 可以是完整 ID，或能唯一匹配的前缀、名称。`cancel` 只停止以后的触发。`reset` 清除失败次数并重新安排；已经开始过的一次性任务可以用它再跑一次，但不会撤销已经做过的事。周期最短 60 秒，调度器默认约 30 秒检查一次。
 - 相同任务、执行时间、时区和重复规则的重复提交是幂等的，不会再写入一份。
 - `cancel` / `pause` 停止后续触发，不撤销已经开始的动作；任务仍在运行时不能 `resume` 或 `reset`。已经开始过的一次性任务不能靠 `resume` 重放，要用 `/schedule reset` 再安排一次。连续失败三次的周期任务会自动暂停。
-- 最多同时跑 3 个到期任务。长任务不会堵住其他已到期任务。单次 Agent 默认最多 2 小时，可用 `timeout_sec` 提高到 7 天。
+- 同一调度器的手动与自动执行共用 3 个并发名额，空出名额后继续处理到期任务。进程异常退出后，结果不确定的任务暂停等待核验。单次 Agent 默认最多 2 小时，可用 `timeout_sec` 提高到 7 天。
+- 支持 `明晚8点半`、`下周五下午2点一刻` 等时间表达，按任务时区计算。日期和星期冲突时会报错。
 - 调度器只在进程存活且系统未休眠时触发。短延时和下载完成等待用 `task_wait`，不要用超长 sleep 冒充定时任务。
 - 用户要在当前聊天框按周期发一句话时，创建任务带 `reply_text`。到点调度器把这句话写入当前会话，不另起 Agent，也不只留报告。TUI 打开后只接收之后的新消息。`/schedule cancel` 停止后续发送。
 - 到点先把正文发进当前聊天，最后一行写本次完成时间；周期任务再在同一行写下次时间。只发一句话的任务也是那句话加上这一行时间。失败时另写一行未完成原因。
@@ -1982,7 +2021,7 @@ email_from: "deepsentry@example.com"
 
 ### 环境要求
 
-- Go 1.26.11 或更高版本。
+- Go 1.27.5 或更高版本。
 - macOS、Linux 或 Windows。
 - 如需远程模式，需要目标 SSH/Telnet/FTP 可达。
 
@@ -2001,9 +2040,16 @@ go env -w GOPROXY=https://goproxy.cn,direct
 
 ### 构建当前平台
 
-这种方式适合只需要当前系统二进制的用户。它不会注入 `build.sh` 中的构建日期参数，所以 `--version` 看到的 build 日期可能是代码默认值；如果需要生成 README 和 Release 中列出的全平台文件，请使用下一节的 `bash build.sh`。
+macOS 13 及以上版本只需对应芯片的一个主程序即可使用桌面功能。从源码构建时，需要 Go 和 Xcode Command Line Tools。以下命令把 Swift 桌面驱动链接进当前架构的可执行文件，并查看权限状态。
 
-当前平台（macOS / Linux / Windows）：
+```bash
+bash scripts/build-macos.sh
+./deepsentry --computer-status
+```
+
+运行 `bash scripts/build-macos.sh --test` 可验证原生子进程、取消与私有通信。直接在 macOS 运行 `go build ./cmd` 或 `go run ./cmd` 只包含便携版功能，使用桌面工具时会提示如何构建完整版。权限与截图自检详见[桌面操作说明](docs/Computer-Use.md)。
+
+Linux 和 Windows 可在当前平台用 Go 直接编译。
 
 ```bash
 go build -trimpath -buildvcs=false -o deepsentry ./cmd
@@ -2017,11 +2063,13 @@ Windows PowerShell 中可将输出名改为 `deepsentry.exe`。必须构建整�
 bash build.sh
 ```
 
-每次更新代码后统一运行 `bash build.sh`，不要只编译到带版本号的子目录。脚本会重新构建七个平台目标，并同步 `build/deepsentry`、`build/bin/deepsentry` 和项目根目录的默认启动文件；Windows 主机默认入口带 `.exe`。在 macOS 上还会重新编译 universal `computer-use-helper` 并同步到三个入口旁。脚本逐一比较默认入口与本机架构产物，防止启动旧版。
+在 macOS 上运行可得到七个平台目标及 `all-platforms.zip` 全平台包。macOS 的 Apple 芯片版和 Intel 版各自内置桌面驱动，无需单独安装辅助程序。Linux 和 Windows 主机缺少 Apple SDK，脚本会构建这两个系统的五个目标并生成 `linux-windows.zip` 包。
+
+脚本将本机架构产物同步到 `build/deepsentry`、`build/bin/deepsentry` 和项目根目录的默认启动文件，并逐个比较内容。Windows 主机默认入口带 `.exe`。
 
 `build/README.md`、`build/CHANGELOG.md`、`build/Computer-Use.md` 随构建同步，标准全平台 ZIP 包含这些文档与 `SHA256SUMS`。源码发布时也应先更新 README 与变更日志。配置、报告及历史版本目录保留，不会打入发布包。可用 `DEEPSENTRY_BUILD_LABEL=local-test bash build.sh` 指定本地构建标记，再用 `./build/deepsentry --version` 核对；构建标记不是版本发布记录。
 
-`build.sh` 会生成全平台二进制和 `build/SHA256SUMS`。发布前建议先运行 `go test ./...`，再执行构建和产物校验：
+发布前建议在 macOS 主机上先运行 `go test ./...`，再执行构建和产物校验。
 
 ```bash
 bash build.sh
@@ -2218,7 +2266,7 @@ docs/操作手册.md          详细中文操作手册
 docs/文档能力.md          Office / PDF 阅读与生成
 docs/聊天机器人接入.md    通讯工具绑定与指令
 docs/终端接入与每日巡检.md  无桌面绑定与巡检流程
-hawkeye-mcp-server.mjs   随附的 Hx0 鹰眼 MCP Server 1.0.15（扩展1.0.7）
+hawkeye-mcp-server.mjs   随附的 Hx0 鹰眼 MCP Server 1.0.15（扩展1.0.8）
 inspection.example.yaml  巡检设备清单（聊天 + 可选固定采集）
 config.example.yaml      配置模板
 build.sh                 一键交叉编译脚本
@@ -2238,7 +2286,7 @@ DeepSentry is developed by [Hx0 Studio](https://hx0studio.com/).
 
 同一工作室的配套产品：
 
-- [鹰眼 HawkEye](https://hx0studio.com/)：浏览器自动化，DeepSentry 已深度适配其扩展1.0.7 / MCP 1.0.15
+- [鹰眼 HawkEye](https://hx0studio.com/)：浏览器自动化，DeepSentry 已深度适配其扩展1.0.8 / MCP 1.0.15
 - [FofaMap](https://hx0studio.com/)：FOFA 资产测绘客户端，DeepSentry 已深度适配其 MCP v2.0.1
 
 Author: asaotomo

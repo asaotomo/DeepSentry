@@ -203,8 +203,12 @@ func decodeMediaDecision(reply, utterance string, attached bool) (mediaDecision,
 	return mediaDecision{}, invalid
 }
 
+func validModelID(id string) bool {
+	return id != "" && len(id) <= 256 && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
+}
+
 func explicitModelID(utterance, id string) bool {
-	if len(id) > 256 || strings.TrimSpace(id) != id || id == "" || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+	if !validModelID(id) {
 		return false
 	}
 	// Accept an ID next to Chinese text without treating prefixes as full IDs.

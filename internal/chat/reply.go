@@ -63,6 +63,9 @@ func formatResultPage(status, id, pageText string, page, total int) string {
 		return body
 	}
 	var b strings.Builder
+	if status != "completed" {
+		b.WriteString(statusLabel(status) + "\n")
+	}
 	if total > 1 {
 		b.WriteString(strconv.Itoa(page))
 		b.WriteString("/")
@@ -282,8 +285,10 @@ func statusLabel(status string) string {
 		return "任务完成"
 	case "failed":
 		return "任务失败"
-	case "cancelled", "cancelling":
+	case "cancelled":
 		return "已取消"
+	case "cancelling":
+		return "正在取消"
 	case "timed_out":
 		return "已超时"
 	case "interrupted":

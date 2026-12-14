@@ -18,7 +18,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,7 +36,7 @@ type Message struct {
 	Group                          bool
 }
 
-const maxConcurrentJobs = 5
+const maxConcurrentJobs = config.MaxChatConcurrentJobs
 
 type Job struct {
 	Notification *OutboxItem `json:"notification,omitempty"`
@@ -480,37 +479,39 @@ func (s *Service) command(c config.ChatChannel, m Message) (string, error) {
 			pendingReq, hasPending = req, true
 		}
 	}
+	text = normalizeChatCommand(text)
 	isCommand := strings.HasPrefix(text, "/") || isRestartTalk(normalizeSessionTalk(text))
 	addressed := !m.Group || strings.HasPrefix(text, "/ds")
 	if hasPending && pendingReq.Kind == "input" && !isCommand {
+		s.seen[key] = now
 		userText := strings.TrimSpace(m.Text)
 		if userText == "" {
-			s.seen[key] = now
 			return "原任务在等文字补充，图片或文件没法直接交给它。请用文字回复；不想继续就发 /stop。", nil
 		}
-		if err := WriteInputReply(confirmDir, userText); err == nil {
-			s.seen[key] = now
-			if len(m.Attachments) > 0 {
-				return "已收到文字补充，继续原任务。这条消息里的附件没有带进原任务，需要的话等任务结束后再发。", nil
-			}
-			return "已收到补充信息，继续原任务。", nil
+		if err := writePendingReply(confirmDir, ConfirmReply{Seq: pendingReq.Seq, Decision: "user_input", Text: userText}); err != nil {
+			return "本条补充未写入原任务，也没有新建任务。请发 /status 查看进度。", nil
 		}
+		if len(m.Attachments) > 0 {
+			return "已收到文字补充，继续原任务。这条消息里的附件没有带进原任务，需要的话等任务结束后再发。", nil
+		}
+		return "已收到补充信息，继续原任务。", nil
 	}
 	if decision, ok := ParseConfirmText(text); ok && len(m.Attachments) == 0 {
 		if hasPending && pendingReq.Kind != "input" {
-			if err := WriteConfirmReply(confirmDir, decision); err == nil {
-				s.rememberApprovalLocked(own, pendingReq.ScopeKey, decision)
-				s.seen[key] = now
-				switch decision {
-				case "deny":
-					return "已拒绝，这项操作不会执行。", nil
-				case "allow_all_session":
-					return "已允许本次会话所有高危操作；新建、切换会话或重启服务后失效。", nil
-				case "allow_session":
-					return "已允许本会话同类操作，任务继续。", nil
-				}
-				return "已允许本次，任务继续。", nil
+			s.seen[key] = now
+			if err := writePendingReply(confirmDir, ConfirmReply{Seq: pendingReq.Seq, Decision: decision}); err != nil {
+				return "本条确认未生效，请发 /status 查看进度。", nil
 			}
+			s.rememberApprovalLocked(own, pendingReq.ScopeKey, decision)
+			switch decision {
+			case "deny":
+				return "已拒绝，这项操作不会执行。", nil
+			case "allow_all_session":
+				return "已允许本次会话所有高危操作；新建、切换会话或重启服务后失效。", nil
+			case "allow_session":
+				return "已允许本会话同类操作，任务继续。", nil
+			}
+			return "已允许本次，任务继续。", nil
 		} else if IsExplicitConfirmPhrase(text) && addressed {
 			s.seen[key] = now
 			return "当前没有等你确认的操作，这条消息不会开新任务。", nil
@@ -521,7 +522,6 @@ func (s *Service) command(c config.ChatChannel, m Message) (string, error) {
 		return PendingConfirmReminder(pendingReq), nil
 	}
 	// Common IM commands run outside the agent queue, including while a turn is busy.
-	text = normalizeChatCommand(text)
 	if len(m.Attachments) > 0 {
 		if text == "/ds" {
 			text = "/ds run 请处理所附图片、语音或文件。"
@@ -551,12 +551,7 @@ func (s *Service) command(c config.ChatChannel, m Message) (string, error) {
 		s.seen[key] = now
 		return response, nil
 	} else {
-		parts := strings.SplitN(talk, " ", 2)
-		cmd := parts[0]
-		arg := ""
-		if len(parts) > 1 {
-			arg = strings.TrimSpace(parts[1])
-		}
+		cmd, arg := splitChatCommand(talk)
 		switch cmd {
 		case "", "help", "帮助", "info", "仪表盘", "about":
 			response = s.helpText(c)
@@ -577,67 +572,10 @@ func (s *Service) command(c config.ChatChannel, m Message) (string, error) {
 				s.steerLocked(c.Name, own, target, key)
 				response = "补充已排入，当前任务会在下一次模型调用前读取；若它已结束，将作为后续对话处理。"
 			}
-		case "stop", "停止":
-			response = s.stopOwnerLocked(own, now)
 		case "run", "执行":
 			response = s.submitLocked(c, m, own, key, arg, now)
-		case "status", "状态", "result", "结果", "cancel", "取消":
-			page := 1
-			if cmd == "result" || cmd == "结果" {
-				fields := strings.Fields(arg)
-				if len(fields) > 0 {
-					arg = fields[0]
-				}
-				if len(fields) > 1 {
-					var err error
-					page, err = strconv.Atoi(fields[1])
-					if err != nil || page < 1 || len(fields) > 2 {
-						response = "用法：/ds result 任务ID [页码]"
-						break
-					}
-				}
-			}
-			var j *Job
-			if arg != "" {
-				j = s.jobs[arg]
-			} else if cmd == "status" || cmd == "状态" || cmd == "result" || cmd == "结果" {
-				for _, candidate := range s.jobs {
-					if candidate.Owner == own && (j == nil || candidate.Created.After(j.Created)) {
-						j = candidate
-					}
-				}
-			}
-			if j == nil || j.Owner != own {
-				response = "未找到当前会话中属于你的任务。"
-				break
-			}
-			if cmd == "cancel" || cmd == "取消" {
-				if j.Status == "queued" {
-					if !s.cancelPendingLocked(j.ID, false) {
-						response = "补充已被当前任务读取；如需停止，请发 /stop。"
-						break
-					}
-					j.Status = "cancelled"
-					j.Updated = now
-					_ = s.saveLocked()
-				} else if cancel := s.cancel[j.ID]; cancel != nil {
-					cancel()
-					j.Status = "cancelling"
-					j.Updated = now
-				}
-			}
-			response = "任务 " + j.ID + "：" + statusLabel(j.Status)
-			if j.Progress != "" && jobLive(j) {
-				response += "\n" + j.Progress
-			}
-			if cmd == "result" || cmd == "结果" {
-				pages := textPages(j.Result, 1200)
-				if page > len(pages) {
-					response = "页码超出范围，共 " + strconv.Itoa(len(pages)) + " 页"
-					break
-				}
-				response = formatResultPage(j.Status, j.ID, pages[page-1], page, len(pages))
-			}
+		case "jobs", "任务列表", "stop", "停止", "status", "状态", "result", "结果", "cancel", "取消":
+			response = s.jobCommandLocked(own, cmd, arg, now, pendingReq)
 		default:
 			// "/ds 查看系统状态" — treat unknown verbs as a natural-language task.
 			prompt := strings.TrimSpace(strings.TrimPrefix(text, "/ds"))
@@ -671,21 +609,11 @@ func (s *Service) noteReplyContextLocked(c config.ChatChannel, own string, m Mes
 		return
 	}
 	for _, i := range s.box.items {
-		if i.Ephemeral || i.Status != "failed" || owner(i.Channel, i.Message) != own || time.Since(i.Created) > 24*time.Hour {
+		if i.Ephemeral || i.Status != "failed" || i.Channel.AppID != c.AppID || i.Channel.Platform != c.Platform || owner(i.Channel, i.Message) != own || time.Since(i.Created) > 24*time.Hour {
 			continue
 		}
-		i.Message.ID = m.ID
-		i.Message.ContextToken = m.ContextToken
-		i.Message.ReplyURL = m.ReplyURL
-		i.Message.ReplyExpires = m.ReplyExpires
-		i.Message.DeliverySeq = 1
-		i.Attempts = 0
-		i.Status = "pending"
-		i.Error = ""
-		i.RetryAt = time.Time{}
-		if err := s.saveOutbox(i); err != nil {
-			i.Status = "failed"
-			i.Error = "保存补发请求失败"
+		if err := s.retryOutboxLocked(i, m); err != nil {
+			log.Printf("chat channel=%s 保存补发请求失败: %v", c.Name, err)
 		}
 	}
 }
@@ -699,8 +627,19 @@ func (s *Service) latestReplyContext(c config.ChatChannel, m Message) Message {
 	if !ok {
 		return m
 	}
-	if latest.ContextToken != "" {
-		m.ContextToken = latest.ContextToken
+	switch c.Platform {
+	case "weixin":
+		if latest.ContextToken != "" {
+			m.ContextToken = latest.ContextToken
+		}
+	case "dingtalk":
+		if latest.ReplyURL != "" {
+			m.ReplyURL, m.ReplyExpires = latest.ReplyURL, latest.ReplyExpires
+		}
+	case "qqbot":
+		if latest.ID != "" {
+			m.ID = latest.ID
+		}
 	}
 	return m
 }
@@ -806,7 +745,7 @@ func (s *Service) pumpQueueLocked() {
 			if j.Status != "queued" || s.ownerBusyLocked(j.Owner) {
 				continue
 			}
-			if next == nil || j.Created.Before(next.Created) || (j.Created.Equal(next.Created) && j.ID < next.ID) {
+			if next == nil || jobCreatedBefore(j, next) {
 				next = j
 			}
 		}
@@ -846,14 +785,15 @@ func (s *Service) ackIfSlow(ctx context.Context, id string, c config.ChatChannel
 	}
 	s.mu.Lock()
 	j := s.jobs[id]
-	active := jobLive(j)
+	active := jobLive(j) && j.Status != "cancelling"
 	queued := j != nil && j.Status == "queued"
 	s.mu.Unlock()
 	if active {
-		text := "还在处理，好了马上回你。可发 /status 查看进度，/stop 停止。"
+		text := "还在处理，好了马上回你。"
 		if queued {
-			text = "消息已排队，轮到后会继续处理。可发 /stop 取消当前对话的执行和排队任务。"
+			text = "消息已排队，轮到后会继续处理。"
 		}
+		text += "\n查看进度发 /status " + id + "\n只停这项发 /cancel " + id
 		s.enqueue(delivery{channel: c, message: m, text: text, jobID: id, ephemeral: true})
 	}
 }
@@ -933,7 +873,7 @@ func (s *Service) watchConfirm(ctx context.Context, dir string, c config.ChatCha
 			active := j != nil && j.Status == "running" && j.SessionID == s.sessionIDLocked(j.Owner)
 			auto := req.Kind != "input" && active && s.hasApprovalLocked(j.Owner, req.ScopeKey)
 			if auto {
-				auto = WriteConfirmReply(dir, "allow_once") == nil
+				auto = writePendingReply(dir, ConfirmReply{Seq: req.Seq, Decision: "allow_once"}) == nil
 			}
 			s.mu.Unlock()
 			if auto || !active {

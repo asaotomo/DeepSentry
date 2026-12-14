@@ -258,7 +258,7 @@ func TestConnectStreamableHTTPDiscoversAndUsesAllServerPrimitives(t *testing.T) 
 	}
 }
 
-func TestHawkEyeNavigateAutoRecoversStaleBindingThroughTabsNew(t *testing.T) {
+func TestHawkEyeStaleBindingDoesNotOpenActiveTabOrReplay(t *testing.T) {
 	CloseAll()
 	t.Cleanup(CloseAll)
 	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "hawkeye-test", Version: "1.0.6"}, nil)
@@ -281,12 +281,13 @@ func TestHawkEyeNavigateAutoRecoversStaleBindingThroughTabsNew(t *testing.T) {
 	if err := Connect(ServerConfig{Name: "hawkeye-auto-heal", Type: "streamable_http", URL: httpServer.URL}); err != nil {
 		t.Fatal(err)
 	}
+	defer Disconnect("hawkeye-auto-heal")
 	out, err := Global().Run("hawkeye-auto-heal__browser_navigate", map[string]string{"url": "https://example.test/video"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "自动修复") || recovered.Action != "new" || recovered.URL != "https://example.test/video" || !recovered.Active || !recovered.Bind {
-		t.Fatalf("stale binding was not recovered safely: out=%q args=%#v", out, recovered)
+	if !strings.Contains(out, "action=list") || recovered.Action != "" {
+		t.Fatalf("stale binding should require an explicit tab choice: out=%q args=%#v", out, recovered)
 	}
 }
 
