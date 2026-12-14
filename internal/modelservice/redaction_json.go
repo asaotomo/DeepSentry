@@ -23,7 +23,7 @@ type privacyRegion struct {
 	jsonKey       bool
 }
 
-var inlineCredentialString = regexp.MustCompile(`(?i)(?:\b(?:` + credentialName + `|api[\t ]+key|user(?:name)?|account|login)\b|账号|帐户|账户|用户名|密码|口令|密钥)["']?` + credentialAnnotation + `\s*` + credentialAssignment + `\s*("(?:\\.|[^"\\\r\n])*")`)
+var inlineCredentialString = regexp.MustCompile(`(?i)(?:\b(?:` + credentialName + `|api[\t ]+key|user(?:name)?|account|login)\b|账号|帐户|账户|用户名|密码|口令|密钥)["']?` + parenthesizedFieldPattern + `\s*` + assignmentOperatorPattern + `\s*("(?:\\.|[^"\\\r\n])*")`)
 
 func privacyRegions(input string) ([]privacyRegion, map[span]bool, error) {
 	var yamlRegions []privacyRegion
