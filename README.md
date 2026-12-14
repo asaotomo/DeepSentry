@@ -5,7 +5,7 @@
 <h3>"让 AI 成为你的红蓝对抗伙伴与安全运维专家。"</h3>
 
 <p>
-  <i>Your AI-powered Security Agent for Local, Remote & Fleet Auditing.</i>
+  <i>Your AI Partner for Red Teaming, Blue Teaming & Security Operations.</i>
 </p>
 
 <p align="center">
