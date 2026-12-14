@@ -33,8 +33,8 @@ const credentialValue = `("(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|(?:\\.|[
 const credentialName = `(?:password|passwd|pwd|passphrase|(?:api|access|refresh|session|private|client|secret|signing|auth)[_-]?(?:key|token|secret)|token|secret|secret[_-]?id|snmp[_-]?community|community[_-]?string|client[_-]?assertion)`
 
 // Match assignment operators and Chinese phrases used when updating a value.
-const credentialAssignment = `(?:改成|改为|换成|换为|设为|设置为|更新为|[:：=是为])`
-const credentialAnnotation = `(?:[\t ]*[（(][^（）()\r\n]{1,96}[）)])?` // #nosec G101 -- Regular expression for optional parenthesized field annotations.
+const assignmentOperatorPattern = `(?:改成|改为|换成|换为|设为|设置为|更新为|[:：=是为])`
+const parenthesizedFieldPattern = `(?:[\t ]*[（(][^（）()\r\n]{1,96}[）)])?`
 const devicePrompt = `(?:[^\t >#\r\n]{1,120}[>#][\t ]*|\[[^\]\r\n]{1,120}\][\t ]*)?`
 const deviceCredentialTail = `([^\t \r\n][^\r\n]*?)[\t ]*\r?$` // #nosec G101 -- Regular expression for redacting device configuration values.
 
@@ -45,10 +45,10 @@ var privacyPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`),
 	regexp.MustCompile(`(?mi)^[\t ]*(?:(?:proxy-)?authorization|(?:set-)?cookie)[\t ]*:[\t ]*([^\r\n]+)`),
 	regexp.MustCompile(`(?i)\b(?:bearer|basic)[\t ]+([A-Za-z0-9._~+/=-]{4,})`),
-	regexp.MustCompile(`(?i)(?:\b(?:[a-z][a-z0-9_.-]*[_.-])?` + credentialName + `\b["']?` + credentialAnnotation + `(?:\s*` + credentialAssignment + `\s*|[\t ]+is[\t ]+)|(?:密码|口令|密钥|\bapi[\t ]+key\b)["']?` + credentialAnnotation + `\s*` + credentialAssignment + `\s*)` + credentialValue),
+	regexp.MustCompile(`(?i)(?:\b(?:[a-z][a-z0-9_.-]*[_.-])?` + credentialName + `\b["']?` + parenthesizedFieldPattern + `(?:\s*` + assignmentOperatorPattern + `\s*|[\t ]+is[\t ]+)|(?:密码|口令|密钥|\bapi[\t ]+key\b)["']?` + parenthesizedFieldPattern + `\s*` + assignmentOperatorPattern + `\s*)` + credentialValue),
 	// "username lab" is a configuration assignment. Bare "user" and "account"
 	// are ordinary English words, so they only count with ":", "=" or "is".
-	regexp.MustCompile(`(?i)(?:\busername\b["']?` + credentialAnnotation + `(?:\s*[:=]\s*|[\t ]+(?:is[\t ]+)?)|\b(?:user|account)\b["']?` + credentialAnnotation + `(?:\s*[:=]\s*|[\t ]+is[\t ]+)|\blogin\b["']?` + credentialAnnotation + `\s*[:=]\s*|(?:账号|帐户|账户|用户名)["']?` + credentialAnnotation + `(?:\s*[:：=是]\s*|[\t ]+))` + credentialValue),
+	regexp.MustCompile(`(?i)(?:\busername\b["']?` + parenthesizedFieldPattern + `(?:\s*[:=]\s*|[\t ]+(?:is[\t ]+)?)|\b(?:user|account)\b["']?` + parenthesizedFieldPattern + `(?:\s*[:=]\s*|[\t ]+is[\t ]+)|\blogin\b["']?` + parenthesizedFieldPattern + `\s*[:=]\s*|(?:账号|帐户|账户|用户名)["']?` + parenthesizedFieldPattern + `(?:\s*[:：=是]\s*|[\t ]+))` + credentialValue),
 	regexp.MustCompile(`(?i)(?:--(?:password|passwd|pass|token|secret|api-key)|sshpass[\t ]+-p)[\t ]+` + credentialValue),
 	regexp.MustCompile(`(?mi)^[\t ]*(?:snmp-server[\t ]+community|snmp-agent[\t ]+community[\t ]+(?:read|write)(?:[\t ]+cipher)?)[\t ]+` + credentialValue),
 	// Console configuration can store credentials after space-delimited
