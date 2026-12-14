@@ -170,7 +170,7 @@ func TestFileServeRangeResumeAndFTP(t *testing.T) {
 func TestFileServeRandomPasswordChangeAndUploadCopy(t *testing.T) {
 	dir := t.TempDir()
 	out, err := startFileServe(Runtime{}, map[string]string{
-		"path": dir, "username": "kaka", "password": "ignore-me-please",
+		"path": dir, "username": "demo-user", "password": "ignore-me-please",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +186,7 @@ func TestFileServeRandomPasswordChangeAndUploadCopy(t *testing.T) {
 		t.Fatal(out)
 	}
 	pass := serveField(out, "本次口令: ")
-	if serveField(out, "登录账号: ") != "kaka" || len(pass) != 12 {
+	if serveField(out, "登录账号: ") != "demo-user" || len(pass) != 12 {
 		t.Fatalf("missing issued credential: %s", out)
 	}
 	jar, err := cookiejar.New(nil)
@@ -195,7 +195,7 @@ func TestFileServeRandomPasswordChangeAndUploadCopy(t *testing.T) {
 	}
 	client := &http.Client{Jar: jar}
 	base := serveField(out, "网页: ")
-	login, _ := json.Marshal(map[string]string{"username": "kaka", "password": pass})
+	login, _ := json.Marshal(map[string]string{"username": "demo-user", "password": pass})
 	res, err := client.Post(base+"api/login", "application/json", strings.NewReader(string(login)))
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +224,7 @@ func TestFileServeRandomPasswordChangeAndUploadCopy(t *testing.T) {
 		t.Fatalf("change password = %d", res.StatusCode)
 	}
 	oldReq, _ := http.NewRequest(http.MethodGet, base+"api/session", nil)
-	oldReq.SetBasicAuth("kaka", pass)
+	oldReq.SetBasicAuth("demo-user", pass)
 	oldRes, err := http.DefaultClient.Do(oldReq)
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +234,7 @@ func TestFileServeRandomPasswordChangeAndUploadCopy(t *testing.T) {
 		t.Fatalf("old password still works: %d", oldRes.StatusCode)
 	}
 	newReq, _ := http.NewRequest(http.MethodPut, base+"api/upload?path=from-laptop.txt", strings.NewReader("uploaded"))
-	newReq.SetBasicAuth("kaka", next)
+	newReq.SetBasicAuth("demo-user", next)
 	newReq.Header.Set("Content-Range", "bytes 0-7/8")
 	newRes, err := http.DefaultClient.Do(newReq)
 	if err != nil {

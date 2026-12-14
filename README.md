@@ -2,7 +2,7 @@
 
 # 🛡️ DeepSentry v2.0.7 Ultimate — 深海哨兵
 
-<h3>"让 AI 成为你的红蓝对抗伙伴与安全运维专家。"</h3>
+<h3>用中文检查主机、分析日志、生成巡检报告</h3>
 
 <p>
   <i>Your AI-powered Security Agent for Local, Remote & Fleet Auditing.</i>
@@ -21,20 +21,19 @@
 
 </div>
 
-DeepSentry 是一个跑在你自己电脑或服务器上的 **AI 安全应急 / 智能运维 Agent**。用中文说清目标，它会规划步骤、调用工具、连本地或远程主机，并留下可审计的报告。
+**DeepSentry 是运行在 Windows、macOS 和 Linux 上的 AI 安全运维助手。** 运维人员和安全团队可以在终端用中文下达任务。程序调用本机工具或连接已授权的远程设备，汇总检查结果，并保留可复核的执行记录。
 
-v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来：
+**第一次使用**　[下载 v2.0.7 Ultimate](https://github.com/asaotomo/DeepSentry/releases/tag/DeepSentry_v2.0.7_Ultimate)，[选择适合系统的程序](#下载哪个文件)，运行 `--init` 配置云端或本地模型，目标选「本地」。按[快速开始](#5-分钟快速开始)启动后，可以输入这条示例任务：
 
-1. **智能脱敏**：正则映射，或本地小模型 + 正则；主模型使用替换值规划，工具参数在本机还原后校验执行。
-2. **Console 与连接热切换**：串口设备可直接交给 Agent 管理，`/mode` 在本地、SSH、SFTP、Telnet、FTP、Fleet 与 Console 之间切换。
-3. **自然语言设置与文档交付**：直接描述配置变更，或读取日志后生成脱敏 Word；沿用微信 / QQ / 飞书等聊天接入、定时巡检和审计证据。
+> 只读检查本机的系统版本、磁盘余量和内存使用情况。列出需要关注的项目和判断依据，标明未能检查的项目，不修改系统配置。
+
+需要管理多台设备时，可以通过 SSH 或主机清单批量巡检。配置聊天机器人后，可以从手机发起任务、确认操作和接收结果。网页巡检可接入鹰眼（HawkEye）采集截图并生成 Word 报告。首次检查本机无需安装浏览器扩展或绑定聊天账号。
+
+> **使用范围与隐私**　仅在自有或获得明确书面授权的系统上使用。禁止未授权扫描、入侵、破坏、绕过访问控制或其他违法用途。
+>
+> 程序在本机运行。使用云端模型时，任务描述、必要上下文和工具结果会发送给所选服务商。智能脱敏默认关闭，开启后仍可能漏识别。处理敏感数据前，请核对模型、外部工具和消息渠道的数据流向。分享报告或截图前请人工复核。漏洞请按[安全政策](SECURITY.md)私下报告。
 
 <img width="1672" height="941" alt="DeepSentry-v2 0 7-poster" src="https://github.com/user-attachments/assets/d751eaa8-dba4-4cff-a3e8-36f9e4785516" />
-
-
-> **授权范围**：只允许在你拥有或已获得明确书面授权的系统上使用。禁止未授权扫描、入侵、破坏、绕过访问控制或任何违法用途。
-
-> **数据会出本机**：任务描述、必要上下文和工具结果会发给你配置的大模型服务。涉密环境请改用受控本地模型，公开报告和截图前先脱敏。漏洞请走 [Security Advisories](SECURITY.md)，不要开公开 Issue。
 
 ---
 
@@ -73,7 +72,6 @@ v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来�
 - [5 分钟快速开始](#5-分钟快速开始)
 - [聊天机器人接入](#聊天机器人接入)
 - [网页巡检与 Word 报告](#网页巡检与-word-报告)
-- [临时文件台](#临时文件台)
 - [临时文件台](#临时文件台)
 - [配置文件说明](#配置文件说明)
 - [常用运行模式](#常用运行模式)
@@ -174,7 +172,7 @@ v2.0.7 把日常任务中的敏感数据、设备接入与交付流程连起来�
 | 脱敏 Word | 从同一日志实际生成含证据表、结论和限制的 DOCX，再回读扫描 | 两种模式均生成有效文档，正文未包含指定的原始地址、账号、邮箱和口令 |
 | 本地模型失败 | 分别选择暂停和回退正则 | 暂停策略下云端请求为 0；回退策略下继续完成受控只读任务 |
 
-这是本轮指定样本的结果，不能推导任意材料都无泄漏、所有判断都正确。日志中独立账号与登录事件的关系仍需证据，外发文档仍需复核。输入示例、真实测量与公开结果见 [完整实测案例](docs/Cases-2.0.7.md)。
+以上结果仅适用于构造的测试样本，无法保证其他材料中的敏感信息都能被识别。日志中独立账号与登录事件的关系仍需证据，外发文档仍需复核。输入示例、真实测量与公开结果见 [完整实测案例](docs/Cases-2.0.7.md)。
 
 ## 使用小技巧
 
@@ -488,7 +486,7 @@ CPU 架构简单判断：
 | Windows 64 位 x86 | `amd64` / `x64`，常见 Windows 电脑 | `deepsentry-windows-amd64.exe` | 双击或 PowerShell 运行 |
 | Windows 32 位 x86 | `386` / `x86`，老 32 位系统 | `deepsentry-windows-386.exe` | 双击或 CMD 运行 |
 
-建议把下载的主程序重命名为 `deepsentry`：
+下文的终端示例以 macOS 和 Linux 为主。将对应的程序重命名为 `deepsentry`，以 Linux 64 位 x86 为例：
 
 ```bash
 mv deepsentry-linux-amd64 deepsentry
@@ -504,7 +502,7 @@ chmod +x ./deepsentry
 ./deepsentry --version
 ```
 
-Windows 推荐使用 Windows Terminal 或 PowerShell 7：
+Windows 可在 PowerShell 中直接运行。以下以 64 位 x86 为例，后续步骤中的 `./deepsentry` 请换成 `.\deepsentry-windows-amd64.exe`。
 
 ```powershell
 .\deepsentry-windows-amd64.exe --version
@@ -564,7 +562,7 @@ bash build.sh
 cp config.example.yaml config.yaml
 ```
 
-如果你使用 `build/` 目录里的二进制：
+如果从源码构建，请在仓库根目录执行以下命令，后续步骤也在 `build/` 中执行。
 
 ```bash
 cd build
@@ -590,7 +588,7 @@ model_name: your-model-name
 agent_runtime: v3  # 默认；如需临时回滚可显式改为 legacy
 ```
 
-初始化向导默认推荐 DeepSeek 最新视觉模型：
+以下为 DeepSeek 配置示例。请以账号实际可用的模型 ID 和图像能力为准。
 
 ```yaml
 provider: deepseek
@@ -999,11 +997,11 @@ sglang, localai, custom
 
 内置浏览器使用隔离配置。每次快照返回新的 `@ref`，操作时使用最近快照中的标识。目标重复、不可见、禁用或点击点被挡住时，先检查页面再操作。网页快照不主动提取输入框的值。
 
-已连接 HawkEye 扩展 1.0.8 / MCP Server 1.0.15 时，打开/播放真实网页（尤其 B 站、倍速、全屏）走 HawkEye，**不要**用内置 `browser_browse`。B 站播放任务先 `load_skill("bilibili-play")`：按 URL 导航、合集用 `?p=N`、倍速设 `video.playbackRate`、全屏 `press_key f`、黑屏截图改用 canvas 抓帧。大页面续读只传 `page_token`；验证码走 `browser_captcha_assist`。详见 [DeepSentry × Hx0 HawkEye MCP 深度适配](docs/HawkEye-MCP-深度适配.md)。
+如需操作已登录的浏览器页面、切换标签页或控制视频播放，可连接 HawkEye 扩展 1.0.8 和 MCP Server 1.0.15。操作前请确认当前标签页和登录账号。连接步骤与功能限制见 [HawkEye 接入指南](docs/HawkEye-MCP-深度适配.md)。
 
-未连接 HawkEye 时，Agent 才优先调用 `browser_browse`，创建一个可持续复用的隔离浏览器会话：
+未连接 HawkEye 时，内置浏览器 `browser_browse` 使用独立会话，不会自动沿用日常浏览器的登录状态。
 
-- `mode=auto`：macOS/Windows/有桌面的 Linux 打开可见 Chrome 窗口；服务器环境自动使用无头模式。
+- `mode=auto` 会在 macOS、Windows 和有桌面的 Linux 上打开可见的 Chrome 窗口，在无桌面的服务器上使用无头模式。
 - 页面快照会输出可见文字及 `@e1`、`@e2` 形式的交互元素引用，后续导航、前进、后退和截图继续复用同一个 `session_id`。
 - 点击、输入、选择和按键由独立的高风险工具 `browser_interact` 执行，避免普通浏览误触提交或泄露输入内容。
 - 浏览器使用临时隔离 profile，不读取个人 Chrome 的 Cookie、历史记录和已登录账号；会话关闭或 DeepSentry 正常退出时自动清理。
@@ -1080,22 +1078,16 @@ TUI 内要求切换 SSH 等连接时会停止旧任务、验证候选登录并�
 - 只说「超时调长点」时，模型会追问等待对象和时长。在终端直接回复「模型回复，四分钟」即可，按 Esc 或输入「取消」退出。输入新斜杠命令也会结束追问。
 - 手机任务并发限制是 `chat.max_concurrent`，取值 1–5。子 Agent 并发限制是 `execution_budget.subagent_concurrency`。二者分别控制不同任务和一次任务内的分工。
 
-直接说出要改什么，或在 `/settings` 后面写同一句话。这句话发给当前模型。模型返回要改的项目和目标值，Agent 调用 `settings_apply` 写入。`request` 是用户原话，`decision` 是模型给出的设置 JSON。程序不凭关键词猜测要改哪一项，也不会将模型的澄清改成自动执行。设置工具始终对主模型可见；新格式的名称、正则和示例由模型生成，程序只验证与保存。超时、主题、余额和扩展授权在后续请求读取，型号、上下文、输出预算与图像输入保存后重启生效。
+自然语言设置请求会发送给当前模型。建议先使用 `/settings --preview` 核对字段、单位和修改范围，确认后再去掉 `--preview` 提交。程序会在本机校验变更并在写入前备份配置。修改主模型、上下文或图像输入设置后，请重新启动程序。环境变量或启动参数可能覆盖文件中的设置。
 
-`/settings` 支持配置文件全部字段，不需要用户记字段名。模型读取真实 schema 和已保存的非敏感配置，使用 `config_patch` 生成一个或多个变更；支持嵌套字段、列表项的新增、修改和删除。类型或整体配置无效时不写入；已存在的注释、未指定的凭据及其他字段保留。通用配置保存后在下次启动初始化，当前模型和设备连接保持本次会话状态；可热读取的偏好仍沿用原有动作。
-
-目标、MCP 和 Skill 也可继续用 `config_manage` 的专用动作。常见偏好动作包括：
-
-| 你说的 | 模型需要返回的结果 |
+| 想做的事 | 示例输入 |
 | --- | --- |
-| 开启或关闭智能脱敏，查看状态 | `privacy_on`、`privacy_off`、`privacy_status` |
-| 增加常用脱敏规则 | `install_common_rules` |
-| 按编号或分类启用、关闭、删除一条已有规则 | `enable_builtin_rule`、`disable_builtin_category` 等，编号和分类来自规则清单 |
-| 增加一种清单里没有的格式，例如「增加一个车牌号的脱敏规则」 | `remember_pattern`。名称、正则、适用范围、正反例和限制由模型给出，程序实际验证后保存并展示结果 |
-| 把主模型换成 `deepseek-flash` | `set_model`，型号必须是原话里的完整 ID |
-| 上下文、输出预算、图像输入、思考模式、超时、终端主题、余额显示 | 对应动作和目标值 |
+| 在本机查看超时配置 | `/settings --get llm_timeout_sec` |
+| 预览调整子任务并发数 | `/settings --preview 将子 Agent 并发上限设为 4` |
+| 检查脱敏状态 | `/settings 查看智能脱敏状态` |
+| 预览新增脱敏规则 | `/settings --preview 增加一条车牌号脱敏规则` |
 
-API Key、服务商和服务器地址也可用自然语言修改。密码与密钥不在变更摘要中回显。环境变量和启动参数仍可能覆盖文件中的保存值，结果会提示这些覆盖项。
+密钥和密码建议通过本机配置向导或受保护的配置文件填写。变更摘要会隐藏凭据，但这不能保证输入的原文不会发送给模型。
 
 首次开启智能脱敏时，会生成 `~/.deepsentry/operator-privacy-builtin.json`。之后可以改这个文件，也可以继续用自然语言按编号或分类开关。邮箱、IP、密码和常见云密钥始终脱敏，不在这个文件里。
 
