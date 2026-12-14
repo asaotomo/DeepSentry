@@ -32,9 +32,9 @@ var errTooManyMatches = fmt.Errorf("%w：敏感项或扫描量过多", ErrPrivac
 const credentialValue = `("(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|(?:\\.|[^\s"',;}\]&，；。()（）\\])+)` // #nosec G101 -- Regular expression for identifying values to redact.
 const credentialName = `(?:password|passwd|pwd|passphrase|(?:api|access|refresh|session|private|client|secret|signing|auth)[_-]?(?:key|token|secret)|token|secret|secret[_-]?id|snmp[_-]?community|community[_-]?string|client[_-]?assertion)`
 
-// #nosec G101 -- Regex for optional parenthesized field annotations, not a credential.
+// Match assignment operators and Chinese phrases used when updating a value.
 const credentialAssignment = `(?:改成|改为|换成|换为|设为|设置为|更新为|[:：=是为])`
-const credentialAnnotation = `(?:[\t ]*[（(][^（）()\r\n]{1,96}[）)])?`
+const credentialAnnotation = `(?:[\t ]*[（(][^（）()\r\n]{1,96}[）)])?` // #nosec G101 -- Regular expression for optional parenthesized field annotations.
 const devicePrompt = `(?:[^\t >#\r\n]{1,120}[>#][\t ]*|\[[^\]\r\n]{1,120}\][\t ]*)?`
 const deviceCredentialTail = `([^\t \r\n][^\r\n]*?)[\t ]*\r?$` // #nosec G101 -- Regular expression for redacting device configuration values.
 
